@@ -49,7 +49,7 @@ jobs:
         # keeps Renovate resolving the pinned reference instead of `latest`.
         # Re-pin only after re-verifying:
         #   gh attestation verify oci://index.docker.io/pragent/pr-agent@sha256:<digest> --repo The-PR-Agent/pr-agent
-        uses: docker://pragent/pr-agent:0.49.0-github_action@sha256:b1ed6e8de56eb4d6e4169ee0d5c209bb5ed1ef071a01c0c042c64b80192a785c
+        uses: docker://pragent/pr-agent:0.51.0-github_action@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Create the GEMINI_API_KEY Actions secret to enable the provider.
