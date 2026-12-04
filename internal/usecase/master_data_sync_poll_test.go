@@ -13,6 +13,14 @@ import (
 type pollTestLoader struct {
 	*fakeSyncLoader
 	resolveErrByZone map[string]error
+	loadHook         func(region string)
+}
+
+func (loader *pollTestLoader) LoadRegion(ctx context.Context, source masterdata.Source) (map[string]any, error) {
+	if loader.loadHook != nil {
+		loader.loadHook(source.Region)
+	}
+	return loader.fakeSyncLoader.LoadRegion(ctx, source)
 }
 
 func (loader *pollTestLoader) ResolveRegionVersion(ctx context.Context, source masterdata.Source) (string, error) {
@@ -349,5 +357,122 @@ func TestRandomPollJitterStaysBelowLimit(t *testing.T) {
 		if got := randomPollJitter(limit); got < 0 || got >= limit {
 			t.Fatalf("jitter = %s, want in [0, %s)", got, limit)
 		}
+	}
+}
+
+// listHookStatusStore lets a test control what each List call returns.
+type listHookStatusStore struct {
+	*fakeSyncStatusStore
+	listFn func(call int) ([]masterdata.SyncStatus, error)
+	calls  int
+}
+
+func (store *listHookStatusStore) List(context.Context) ([]masterdata.SyncStatus, error) {
+	store.calls++
+	return store.listFn(store.calls)
+}
+
+func pollFixtureWithStore(fixture *pollFixture, store *listHookStatusStore) *MasterDataSyncUsecase {
+	return NewMasterDataSyncUsecase(pollSources(), fixture.loader, &fakeSyncCache{hasRegionData: true}, store, fixture.publisher, 1)
+}
+
+func TestPollUpstreamEndsPassWhenStatusListFails(t *testing.T) {
+	fixture := newPollFixture(map[string]string{"jp": "jp-2", "en": "en-2"}, nil)
+	store := &listHookStatusStore{
+		fakeSyncStatusStore: fixture.status,
+		listFn:              func(int) ([]masterdata.SyncStatus, error) { return nil, errors.New("db down") },
+	}
+
+	pollFixtureWithStore(fixture, store).PollUpstream(context.Background())
+
+	if fixture.loader.loadCalls != 0 || fixture.status.saveCount() != 0 {
+		t.Fatalf("loadCalls=%d saveCount=%d, want 0 and 0", fixture.loader.loadCalls, fixture.status.saveCount())
+	}
+	if store.calls != 1 || fixture.loader.resolveCalls != 1 {
+		t.Fatalf("List calls=%d resolveCalls=%d, want 1 and 1 (pass ends at first failed load)", store.calls, fixture.loader.resolveCalls)
+	}
+}
+
+func TestPollUpstreamStopsWhenContextCancelledBeforeLoop(t *testing.T) {
+	fixture := newPollFixture(map[string]string{"jp": "jp-2", "en": "en-2"}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	fixture.usecase.PollUpstream(ctx)
+
+	if fixture.loader.resolveCalls != 0 || fixture.loader.loadCalls != 0 {
+		t.Fatalf("resolveCalls=%d loadCalls=%d, want 0 and 0", fixture.loader.resolveCalls, fixture.loader.loadCalls)
+	}
+}
+
+func TestPollUpstreamStopsWhenContextCancelledDuringSync(t *testing.T) {
+	fixture := newPollFixture(
+		map[string]string{"jp": "jp-2", "en": "en-2"},
+		[]masterdata.SyncStatus{pollStatus("jp", "success", "jp-1"), pollStatus("en", "success", "en-1")},
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	fixture.loader.loadHook = func(string) { cancel() }
+
+	fixture.usecase.PollUpstream(ctx)
+
+	if fixture.loader.loadCalls != 1 {
+		t.Fatalf("loadCalls = %d, want 1 (cancelled pass must not reach en)", fixture.loader.loadCalls)
+	}
+	if latest, _ := fixture.status.latest("en"); latest.SourceCommit != "en-1" {
+		t.Fatalf("en commit = %q, want en-1 (untouched)", latest.SourceCommit)
+	}
+}
+
+func TestPollUpstreamSkipsRegionWithEmptyCommit(t *testing.T) {
+	fixture := newPollFixture(
+		map[string]string{"jp": "  ", "en": "en-2"},
+		[]masterdata.SyncStatus{pollStatus("jp", "success", "jp-1"), pollStatus("en", "success", "en-1")},
+	)
+
+	fixture.usecase.PollUpstream(context.Background())
+
+	if got := fixture.status.savedByRegion("jp"); len(got) != 0 {
+		t.Fatalf("jp synced despite an empty upstream commit: %+v", got)
+	}
+	if latest, _ := fixture.status.latest("en"); latest.SourceCommit != "en-2" {
+		t.Fatalf("en commit = %q, want en-2", latest.SourceCommit)
+	}
+}
+
+func TestPollUpstreamRereadsStatusesAfterSync(t *testing.T) {
+	fixture := newPollFixture(
+		map[string]string{"jp": "jp-2", "en": "en-2"},
+		[]masterdata.SyncStatus{pollStatus("jp", "success", "jp-1"), pollStatus("en", "success", "en-1")},
+	)
+	store := &listHookStatusStore{
+		fakeSyncStatusStore: fixture.status,
+		listFn: func(int) ([]masterdata.SyncStatus, error) {
+			if fixture.status.saveCount() == 0 {
+				return []masterdata.SyncStatus{pollStatus("jp", "success", "jp-1"), pollStatus("en", "success", "en-1")}, nil
+			}
+			// Another trigger updated en while jp was syncing.
+			return []masterdata.SyncStatus{pollStatus("jp", "success", "jp-2"), pollStatus("en", "success", "en-2")}, nil
+		},
+	}
+
+	pollFixtureWithStore(fixture, store).PollUpstream(context.Background())
+
+	if fixture.loader.loadCalls != 1 {
+		t.Fatalf("loadCalls = %d, want 1 (en updated elsewhere must not be synced)", fixture.loader.loadCalls)
+	}
+	if got := fixture.status.savedByRegion("en"); len(got) != 0 {
+		t.Fatalf("en synced despite the fresh status: %+v", got)
+	}
+}
+
+func TestWaitForPoll(t *testing.T) {
+	if !waitForPoll(context.Background(), time.Millisecond) {
+		t.Fatalf("waitForPoll = false after the delay elapsed on a live context")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if waitForPoll(ctx, time.Hour) {
+		t.Fatalf("waitForPoll = true on a cancelled context")
 	}
 }

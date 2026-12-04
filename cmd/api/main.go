@@ -241,74 +241,12 @@ func main() {
 					return
 				}
 
-				// startupSync runs interrupted-sync recovery and the startup sync. It
-				// reports whether upstream polling should follow: only after a startup
-				// sync attempt (successful or failed), never after cancellation.
-				startupSync := func() bool {
-					if cfg.MasterDataRecoverInterrupted {
-						interruptedRegions, ierr := masterDataSyncUsecase.InterruptedRegions(appCtx)
-						if ierr != nil {
-							if errors.Is(ierr, context.Canceled) {
-								return false
-							}
-							logger.Warnw("failed to inspect interrupted master data sync status", "error", ierr)
-						} else if len(interruptedRegions) > 0 {
-							if cfg.MasterDataAutoSync {
-								logger.Infow(
-									"master data startup sync detected interrupted regions; full startup sync will recover them",
-									"regions", interruptedRegions,
-									"configured_regions", len(masterDataSources),
-								)
-							} else {
-								logger.Infow("master data interrupted sync recovery running in background", "regions", interruptedRegions)
-								if _, recoverErr := masterDataSyncUsecase.RecoverInterruptedSync(appCtx); recoverErr != nil {
-									if errors.Is(recoverErr, context.Canceled) {
-										return false
-									}
-									logger.Errorw("master data interrupted sync recovery completed with errors", "error", recoverErr, "regions", interruptedRegions)
-									return false
-								}
-
-								logger.Infow("master data interrupted sync recovery completed successfully", "regions", interruptedRegions)
-								return false
-							}
-						}
-					}
-
-					if !cfg.MasterDataAutoSync {
-						return false
-					}
-
-					logger.Infow("master data startup sync running in background", "regions", len(masterDataSources))
-					if syncErr := masterDataSyncUsecase.SyncAll(appCtx); syncErr != nil {
-						// A lost sync lease also surfaces as context.Canceled while
-						// the app keeps running; only a shutdown ends the lifecycle.
-						if appCtx.Err() != nil {
-							return false
-						}
-						if !errors.Is(syncErr, context.Canceled) {
-							logger.Errorw("master data startup sync completed with errors", "error", syncErr)
-						} else {
-							logger.Warnw("master data startup sync was interrupted", "error", syncErr)
-						}
-						return true
-					}
-
-					logger.Infow("master data startup sync completed successfully", "regions", len(masterDataSources))
-					return true
-				}
-
-				if !startupSync() || appCtx.Err() != nil {
-					return
-				}
-
-				pollInterval := time.Duration(cfg.MasterDataPollIntervalSeconds) * time.Second
-				if pollInterval <= 0 {
-					logger.Infow("master data upstream polling disabled", "poll_interval_seconds", cfg.MasterDataPollIntervalSeconds)
-					return
-				}
-				logger.Infow("master data upstream polling started", "interval", pollInterval.String())
-				masterDataSyncUsecase.RunPollLoop(appCtx, pollInterval)
+				runStartupSync(appCtx, startupSyncOptions{
+					RecoverInterrupted:  cfg.MasterDataRecoverInterrupted,
+					AutoSync:            cfg.MasterDataAutoSync,
+					PollIntervalSeconds: cfg.MasterDataPollIntervalSeconds,
+					RegionCount:         len(masterDataSources),
+				}, logger, masterDataSyncUsecase)
 			}()
 		}
 	}
