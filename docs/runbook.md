@@ -37,7 +37,11 @@ objectives. RTO/RPO targets are intentionally modest for a personal service.
 ### Master data freshness
 
 A region exceeding the 48h freshness target usually means the upstream
-repository has no new commits (benign) or the sync is failing.
+repository has no new commits (benign) or the sync is failing. The control
+(or standalone) pod polls upstream every `MASTER_DATA_POLL_INTERVAL_SECONDS` (default 1800) and
+syncs a region whose commit changed or whose latest sync did not succeed, so a
+stale region with new upstream commits points at polling being disabled
+(`0`, or `MASTER_DATA_AUTO_SYNC=false`) or at failing syncs.
 
 1. Check current status: open the admin dashboard (`/admin`) and look at
    per-region sync status, or `GET /api/v1/master-data/status`.

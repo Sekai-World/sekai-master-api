@@ -28,6 +28,7 @@ Set `MASTER_DATA_GITHUB_TOKEN` if higher GitHub API rate limits are needed.
 ## Sync Behavior
 
 - Startup sync compares the configured source commit with the latest successful sync record.
+- Sync triggers are the startup sync, the upstream poll, the GitHub webhook, and the admin endpoints. The poll (`MASTER_DATA_POLL_INTERVAL_SECONDS`, default `1800`) starts after the startup sync attempt, only when `MASTER_DATA_AUTO_SYNC` is on, regions are configured, and the role owns the sync lifecycle (`standalone`, `control`). Each pass, spaced the interval plus up to 10% random jitter after the previous pass, resolves every region's upstream commit and runs a normal (non-force) sync only for a region whose commit differs from its latest status, whose latest status is not `success`, or that has no status. A pass over unchanged regions writes no status and publishes no `master_data_updated` event. A failed commit lookup skips that region for the pass. A sync already running or the sync lease held by another pod ends the pass quietly; the next pass retries. A region whose latest status is not `success` is synced again on every pass, with no backoff. `0` disables polling; a value below `60` is raised to `60`.
 - Commit comparison uses the GitHub REST API first and falls back to Git smart HTTP ref advertisement when the REST lookup is unavailable, so anonymous API rate limits do not force every region into a full archive sync. The fallback resolves only advertised branches, tags, or `HEAD`; a raw SHA configured as `MASTER_DATA_GITHUB_REF_<REGION>` cannot be resolved through this fallback, so operators relying on it must configure a branch or tag instead.
 - For a normal sync after resolving a distinct remote commit, the upstream-complete `versions.json` manifest is fetched at that exact commit. Because the upstream contract includes every API-relevant synchronized data change, a manifest equal to the stored version payload allows the archive load to be skipped while the store still holds the region; `SourceCommit` remains pinned to the resolved commit as the local snapshot identity.
 - Unchanged regions skip the load when the store still holds the region (`HasRegionData`) and its version payload; relation indexes and list projections whose definitions changed are rebuilt from the stored records (`EnsureDerivedEntityData`). Otherwise the region falls back to a full sync.
@@ -44,6 +45,7 @@ Set `MASTER_DATA_GITHUB_TOKEN` if higher GitHub API rate limits are needed.
 
 Useful settings:
 
+- `MASTER_DATA_POLL_INTERVAL_SECONDS`
 - `MASTER_DATA_RECOVER_INTERRUPTED_SYNC`
 - `MASTER_DATA_SYNC_CONCURRENCY`
 - `MASTER_DATA_HTTP_RETRY_COUNT`
