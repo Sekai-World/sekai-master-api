@@ -98,6 +98,7 @@ type Config struct {
 	CacheMaxEntryBytes            int
 	MasterDataAutoSync            bool
 	MasterDataRecoverInterrupted  bool
+	MasterDataPollIntervalSeconds int
 	MasterDataSyncTimeout         int
 	MasterDataSyncJobTimeout      int
 	MasterDataSyncLeaseEnabled    bool
@@ -174,6 +175,7 @@ func Load() Config {
 		CacheMaxEntryBytes:            getEnvInt("CACHE_MAX_ENTRY_BYTES", 1<<20),
 		MasterDataAutoSync:            getEnvBool("MASTER_DATA_AUTO_SYNC", true),
 		MasterDataRecoverInterrupted:  getEnvBool("MASTER_DATA_RECOVER_INTERRUPTED_SYNC", true),
+		MasterDataPollIntervalSeconds: masterDataPollIntervalSeconds(getEnvInt("MASTER_DATA_POLL_INTERVAL_SECONDS", defaultMasterDataPollIntervalSeconds)),
 		MasterDataResumeBaseDir:       strings.TrimSpace(getEnv("MASTER_DATA_RESUME_BASE_DIR", "tmp/master-data-sync-resume")),
 		MasterDataSyncTimeout:         getEnvInt("MASTER_DATA_SYNC_TIMEOUT_SECONDS", 0),
 		MasterDataSyncJobTimeout:      getEnvInt("MASTER_DATA_SYNC_JOB_TIMEOUT_SECONDS", 1800),
@@ -348,6 +350,20 @@ func getEnv(key string, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+const (
+	defaultMasterDataPollIntervalSeconds = 1800
+	minMasterDataPollIntervalSeconds     = 60
+)
+
+// masterDataPollIntervalSeconds normalizes the poll interval: zero or negative
+// disables polling, a positive value below the minimum is raised to it.
+func masterDataPollIntervalSeconds(value int) int {
+	if value <= 0 {
+		return 0
+	}
+	return max(value, minMasterDataPollIntervalSeconds)
 }
 
 func getEnvBool(key string, fallback bool) bool {

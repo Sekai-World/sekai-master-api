@@ -362,6 +362,38 @@ func TestLoadReadsMasterDataRecoverInterruptedSync(t *testing.T) {
 	}
 }
 
+func TestLoadMasterDataPollInterval(t *testing.T) {
+	cases := []struct {
+		name string
+		env  string
+		want int
+	}{
+		{"default", "", 1800},
+		{"custom", "900", 900},
+		{"raised to minimum", "10", 60},
+		{"zero disables", "0", 0},
+		{"negative disables", "-5", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			restoreEnv(t, "APP_ENV", "MASTER_DATA_POLL_INTERVAL_SECONDS")
+
+			tmpDir := t.TempDir()
+			content := "APP_ENV=development\n"
+			if tc.env != "" {
+				content += "MASTER_DATA_POLL_INTERVAL_SECONDS=" + tc.env + "\n"
+			}
+			writeFile(t, filepath.Join(tmpDir, ".env"), content)
+
+			chdir(t, tmpDir)
+
+			if got := Load().MasterDataPollIntervalSeconds; got != tc.want {
+				t.Fatalf("MasterDataPollIntervalSeconds = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoadReadsMasterDataGitHubWebhookSecret(t *testing.T) {
 	restoreEnv(t, "APP_ENV", "MASTER_DATA_GITHUB_WEBHOOK_SECRET")
 
