@@ -25,6 +25,14 @@ type fakeMusicHandlerCache struct {
 	listTotal    int
 	hasRecords   map[string]map[string]bool
 	getByIDCalls []fakeMusicGetByIDCall
+
+	existingRecordKeysCalls []fakeMusicExistingRecordKeysCall
+}
+
+type fakeMusicExistingRecordKeysCall struct {
+	regions []string
+	entity  string
+	keys    []string
 }
 
 type fakeMusicGetByIDCall struct {
@@ -85,6 +93,24 @@ func (cache *fakeMusicHandlerCache) GetByID(_ context.Context, region string, en
 		return nil, false, nil
 	}
 	return record, true, nil
+}
+
+func (cache *fakeMusicHandlerCache) ExistingRecordKeys(_ context.Context, regions []string, entity string, keys []string) (map[string]map[string]struct{}, error) {
+	cache.existingRecordKeysCalls = append(cache.existingRecordKeysCalls, fakeMusicExistingRecordKeysCall{
+		regions: append([]string(nil), regions...),
+		entity:  entity,
+		keys:    append([]string(nil), keys...),
+	})
+	existing := make(map[string]map[string]struct{}, len(regions))
+	for _, region := range regions {
+		existing[region] = map[string]struct{}{}
+		for _, key := range keys {
+			if _, ok := cache.byID[region][entity][key]; ok {
+				existing[region][key] = struct{}{}
+			}
+		}
+	}
+	return existing, nil
 }
 
 func (cache *fakeMusicHandlerCache) ListAll(_ context.Context, _, entity string) ([]map[string]any, error) {

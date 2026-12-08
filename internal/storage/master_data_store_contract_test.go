@@ -23,6 +23,7 @@ type contractStore interface {
 	GetByID(ctx context.Context, region string, entity string, id string) (map[string]any, bool, error)
 	GetByIDs(ctx context.Context, region string, entity string, ids []string) ([]map[string]any, error)
 	GetByCompositeKeys(ctx context.Context, region string, entity string, keys []map[string]any) ([]map[string]any, error)
+	ExistingRecordKeys(ctx context.Context, regions []string, entity string, keys []string) (map[string]map[string]struct{}, error)
 	ListAll(ctx context.Context, region string, entity string) ([]map[string]any, error)
 	ListByPage(ctx context.Context, region string, entity string, page int, pageSize int) ([]map[string]any, int, error)
 	ListByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) ([][]map[string]any, error)
@@ -401,6 +402,42 @@ func TestStoreContractEmptyRegion(t *testing.T) {
 		}
 		if err := store.StoreRegion(ctx, " ", map[string]any{}); err == nil {
 			t.Fatal("store without region succeeded")
+		}
+	})
+}
+
+// TestStoreContractExistingRecordKeys pins the batched existence lookup: one
+// answer per requested region, only stored keys, no composite-key matches.
+func TestStoreContractExistingRecordKeys(t *testing.T) {
+	forEachStore(t, func(t *testing.T, _ contractBackend, store contractStore) {
+		storeContractPayload(t, store)
+		ctx := context.Background()
+		if err := store.StoreRegion(ctx, "en", map[string]any{
+			"cards.json": rawRecords(t, `{"id":2,"prefix":"en second"}`, `{"id":5,"prefix":"en only"}`),
+		}); err != nil {
+			t.Fatalf("store en: %v", err)
+		}
+
+		got, err := store.ExistingRecordKeys(ctx, []string{"JP", "en", "kr"}, "cards", []string{"1", "2", "5", "1010201", "999", " "})
+		if err != nil {
+			t.Fatalf("ExistingRecordKeys: %v", err)
+		}
+		want := map[string]map[string]struct{}{
+			"jp": {"1": {}, "2": {}, "1010201": {}},
+			"en": {"2": {}, "5": {}},
+			"kr": {},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("ExistingRecordKeys = %v, want %v", got, want)
+		}
+
+		composite, err := store.ExistingRecordKeys(ctx, []string{"jp"}, "resourceboxes", []string{"5"})
+		if err != nil || len(composite) != 1 || len(composite["jp"]) != 0 {
+			t.Fatalf("composite ExistingRecordKeys = %v %v", composite, err)
+		}
+		absent, err := store.ExistingRecordKeys(ctx, []string{"jp"}, "musics", []string{"1"})
+		if err != nil || len(absent) != 1 || len(absent["jp"]) != 0 {
+			t.Fatalf("absent entity ExistingRecordKeys = %v %v", absent, err)
 		}
 	})
 }

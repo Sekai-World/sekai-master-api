@@ -4374,6 +4374,7 @@ const docTemplate = `{
         },
         "/musics/regions/{id}/availability": {
             "get": {
+                "description": "regions lists the successfully synced regions whose master data holds the music ID.\nregionLimited is true when JP is successfully synced and has no record with the ID\n(an overseas-only song), false when JP has it, and null while JP is not successfully synced.",
                 "produces": [
                     "application/json"
                 ],
@@ -4394,7 +4395,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/shared.RegionAvailabilityResponse"
+                            "$ref": "#/definitions/shared.MusicRegionAvailabilityResponse"
                         }
                     },
                     "400": {
@@ -4499,6 +4500,12 @@ const docTemplate = `{
                         "type": "boolean",
                         "description": "Filter musics by whether they have append difficulty",
                         "name": "hasAppend",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Filter musics by whether they are region-limited: JP is successfully synced and has no record with the music ID. Returns 503 REGION_DATA_NOT_READY while JP is not successfully synced",
+                        "name": "regionLimited",
                         "in": "query"
                     },
                     {
@@ -9311,6 +9318,13 @@ const docTemplate = `{
             "properties": {
                 "arranger": {},
                 "assetbundleName": {},
+                "availableRegions": {
+                    "description": "Successfully synced regions whose master data holds this music ID.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "categories": {
                     "type": "array",
                     "items": {
@@ -9336,6 +9350,11 @@ const docTemplate = `{
                 "lyricist": {},
                 "pronunciation": {},
                 "publishedAt": {},
+                "regionLimited": {
+                    "description": "True when JP master data is successfully synced and has no record with\nthis ID (an overseas-only song); null while JP is not successfully synced.",
+                    "type": "boolean",
+                    "x-nullable": true
+                },
                 "releaseCondition": {
                     "$ref": "#/definitions/shared.ReleaseConditionResponse"
                 },
@@ -9412,6 +9431,22 @@ const docTemplate = `{
                 },
                 "videoLink": {
                     "type": "string"
+                }
+            }
+        },
+        "shared.MusicRegionAvailabilityResponse": {
+            "type": "object",
+            "properties": {
+                "regionLimited": {
+                    "description": "True when JP master data is successfully synced and has no record with\nthis ID (an overseas-only song); null while JP is not successfully synced.",
+                    "type": "boolean",
+                    "x-nullable": true
+                },
+                "regions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

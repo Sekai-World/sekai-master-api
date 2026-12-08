@@ -24,6 +24,13 @@ type RegionAvailabilityResponse struct {
 	Regions []string `json:"regions"`
 }
 
+type MusicRegionAvailabilityResponse struct {
+	Regions []string `json:"regions"`
+	// True when JP master data is successfully synced and has no record with
+	// this ID (an overseas-only song); null while JP is not successfully synced.
+	RegionLimited *bool `json:"regionLimited" extensions:"x-nullable"`
+}
+
 type MasterDataVersionsResponse struct {
 	AppVersion   string `json:"appVersion,omitempty" example:"3.2.1"`
 	DataVersion  string `json:"dataVersion,omitempty" example:"3.2.1.10"`
@@ -692,6 +699,11 @@ type MusicListItemResponse struct {
 	Difficulties       []MusicDifficultyResponse `json:"difficulties,omitempty"`
 	Tags               []string                  `json:"tags,omitempty"`
 	Categories         []string                  `json:"categories,omitempty"`
+	// Successfully synced regions whose master data holds this music ID.
+	AvailableRegions []string `json:"availableRegions"`
+	// True when JP master data is successfully synced and has no record with
+	// this ID (an overseas-only song); null while JP is not successfully synced.
+	RegionLimited *bool `json:"regionLimited" extensions:"x-nullable"`
 }
 
 type MusicListResponse struct {

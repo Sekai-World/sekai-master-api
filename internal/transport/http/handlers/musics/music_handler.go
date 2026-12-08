@@ -143,10 +143,13 @@ func (handler *MusicHandler) DifficultiesByID(c *gin.Context) {
 
 // AvailableRegionsByID godoc
 // @Summary Get available regions for a music id
+// @Description regions lists the successfully synced regions whose master data holds the music ID.
+// @Description regionLimited is true when JP is successfully synced and has no record with the ID
+// @Description (an overseas-only song), false when JP has it, and null while JP is not successfully synced.
 // @Tags musics
 // @Produce json
 // @Param id path string true "Music ID"
-// @Success 200 {object} shared.RegionAvailabilityResponse
+// @Success 200 {object} shared.MusicRegionAvailabilityResponse
 // @Failure 400 {object} shared.ErrorResponse
 // @Failure 503 {object} shared.ErrorResponse
 // @Failure 500 {object} shared.ErrorResponse
@@ -163,13 +166,21 @@ func (handler *MusicHandler) AvailableRegionsByID(c *gin.Context) {
 		return
 	}
 
-	regions, err := shared.AvailableRegionsByID(c.Request.Context(), handler.masterDataSync, "musics", id)
+	syncedRegions, err := handler.masterDataSync.SuccessfulSyncRegions(c.Request.Context())
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to query music available regions")
+		return
+	}
+	availability, err := handler.loadMusicRegionAvailability(c.Request.Context(), syncedRegions, []string{id})
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to query music available regions")
 		return
 	}
 
-	response.JSON(c, http.StatusOK, gin.H{"regions": regions})
+	response.JSON(c, http.StatusOK, gin.H{
+		"regions":       availability.regions(id),
+		"regionLimited": availability.regionLimited(id),
+	})
 }
 
 // List godoc
@@ -188,6 +199,7 @@ func (handler *MusicHandler) AvailableRegionsByID(c *gin.Context) {
 // @Param tag query string false "Comma-separated music tags"
 // @Param playLevel query string false "Music difficulty playLevel. Supports 30, >30, >=30, <30, <=30, or 26-30. Aliases: play_level, level"
 // @Param hasAppend query bool false "Filter musics by whether they have append difficulty"
+// @Param regionLimited query bool false "Filter musics by whether they are region-limited: JP is successfully synced and has no record with the music ID. Returns 503 REGION_DATA_NOT_READY while JP is not successfully synced"
 // @Param sort_by query string false "Sort field"
 // @Param sort_order query string false "Sort order (asc|desc)"
 // @Success 200 {object} shared.MusicListResponse
@@ -245,6 +257,16 @@ func (handler *MusicHandler) List(c *gin.Context) {
 		return
 	}
 
+	syncedRegions, err := handler.masterDataSync.SuccessfulSyncRegions(c.Request.Context())
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "MASTER_DATA_STATUS_ERROR", "failed to check master data sync status")
+		return
+	}
+	if filterOptions.UseRegionLimited && !slices.Contains(syncedRegions, musicRegionLimitedReferenceRegion) {
+		response.Error(c, http.StatusServiceUnavailable, "REGION_DATA_NOT_READY", "region data is updating or unavailable, please try again later")
+		return
+	}
+
 	if !includeSpoilers || sortOptions.Enabled || filterOptions.Enabled() {
 		records, err := handler.masterDataSync.ListAll(c.Request.Context(), region, "musics")
 		if err != nil {
@@ -268,7 +290,7 @@ func (handler *MusicHandler) List(c *gin.Context) {
 			shared.SortResponseItems(records, sortOptions.Field, sortOptions.Descending)
 		}
 		pagedRecords, pagination := shared.PaginateItems(records, page, pageSize)
-		items, err := handler.buildMusicList(c.Request.Context(), region, pagedRecords)
+		items, err := handler.buildMusicList(c.Request.Context(), region, syncedRegions, pagedRecords)
 		if err != nil {
 			response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to enrich musics")
 			return
@@ -292,7 +314,7 @@ func (handler *MusicHandler) List(c *gin.Context) {
 	}
 	hasNext := page < totalPages
 
-	items, err := handler.buildMusicList(c.Request.Context(), region, records)
+	items, err := handler.buildMusicList(c.Request.Context(), region, syncedRegions, records)
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to enrich musics")
 		return
@@ -320,6 +342,9 @@ type musicListFilterOptions struct {
 	PlayLevel musicPlayLevelFilter
 	HasAppend bool
 	UseAppend bool
+	// RegionLimited applies when UseRegionLimited is set.
+	RegionLimited    bool
+	UseRegionLimited bool
 }
 
 func (options musicListFilterOptions) Enabled() bool {
@@ -330,7 +355,8 @@ func (options musicListFilterOptions) Enabled() bool {
 		len(options.Lyricist) > 0 ||
 		len(options.Tags) > 0 ||
 		options.PlayLevel.Enabled() ||
-		options.UseAppend
+		options.UseAppend ||
+		options.UseRegionLimited
 }
 
 func parseMusicListFilterOptions(c *gin.Context) (musicListFilterOptions, bool) {
@@ -339,6 +365,10 @@ func parseMusicListFilterOptions(c *gin.Context) (musicListFilterOptions, bool) 
 		return musicListFilterOptions{}, false
 	}
 	hasAppend, useAppend, ok := parseMusicListBool(c, "hasAppend")
+	if !ok {
+		return musicListFilterOptions{}, false
+	}
+	regionLimited, useRegionLimited, ok := parseMusicListBool(c, "regionLimited")
 	if !ok {
 		return musicListFilterOptions{}, false
 	}
@@ -353,6 +383,9 @@ func parseMusicListFilterOptions(c *gin.Context) (musicListFilterOptions, bool) 
 		PlayLevel: playLevelFilter,
 		HasAppend: hasAppend,
 		UseAppend: useAppend,
+
+		RegionLimited:    regionLimited,
+		UseRegionLimited: useRegionLimited,
 	}, true
 }
 
@@ -552,9 +585,27 @@ func (handler *MusicHandler) filterMusicRecords(ctx context.Context, region stri
 		}
 	}
 
+	var referenceMusicIDs map[string]struct{}
+	if options.UseRegionLimited {
+		musicIDs := make([]string, 0, len(records))
+		for _, record := range records {
+			if musicID := shared.NormalizeAnyID(record["id"]); musicID != "" {
+				musicIDs = append(musicIDs, musicID)
+			}
+		}
+		existing, err := handler.masterDataSync.ExistingRecordKeys(ctx, []string{musicRegionLimitedReferenceRegion}, "musics", musicIDs)
+		if err != nil {
+			return nil, err
+		}
+		referenceMusicIDs = existing[musicRegionLimitedReferenceRegion]
+	}
+
 	filtered := make([]map[string]any, 0, len(records))
 	for _, record := range records {
 		if !musicMatchesFilterOptions(record, options, playLevels, tags, appendMusicIDs, musicCategories) {
+			continue
+		}
+		if options.UseRegionLimited && musicIsRegionLimited(referenceMusicIDs, shared.NormalizeAnyID(record["id"])) != options.RegionLimited {
 			continue
 		}
 		filtered = append(filtered, record)
@@ -677,6 +728,16 @@ func musicTagsMatchAny(tags map[string]struct{}, queries map[string]struct{}) bo
 	return false
 }
 
+// musicIsRegionLimited reports whether musicID is missing from the reference
+// region's music IDs. A record without an ID is never region-limited.
+func musicIsRegionLimited(referenceMusicIDs map[string]struct{}, musicID string) bool {
+	if musicID == "" {
+		return false
+	}
+	_, ok := referenceMusicIDs[musicID]
+	return !ok
+}
+
 func musicHasAppend(appendMusicIDs map[string]struct{}, musicID string) bool {
 	if musicID == "" {
 		return false
@@ -781,12 +842,16 @@ func musicValueContains(value any, query string) bool {
 	}
 }
 
-func (handler *MusicHandler) buildMusicList(ctx context.Context, region string, records []map[string]any) ([]map[string]any, error) {
+func (handler *MusicHandler) buildMusicList(ctx context.Context, region string, syncedRegions []string, records []map[string]any) ([]map[string]any, error) {
 	musicIDs := make([]string, 0, len(records))
 	for _, record := range records {
 		if musicID := shared.NormalizeAnyID(record["id"]); musicID != "" {
 			musicIDs = append(musicIDs, musicID)
 		}
+	}
+	availability, err := handler.loadMusicRegionAvailability(ctx, syncedRegions, musicIDs)
+	if err != nil {
+		return nil, err
 	}
 	difficulties, err := handler.loadMusicDifficultyRecords(ctx, region, musicIDs)
 	if err != nil {
@@ -819,10 +884,57 @@ func (handler *MusicHandler) buildMusicList(ctx context.Context, region string, 
 		if item["tags"] == nil {
 			item["tags"] = []string{}
 		}
+		item["availableRegions"] = availability.regions(musicID)
+		item["regionLimited"] = availability.regionLimited(musicID)
 		items = append(items, item)
 	}
 
 	return items, nil
+}
+
+// musicRegionLimitedReferenceRegion is the region whose master data decides
+// whether a music is region-limited: a music the other regions have but JP
+// lacks exists only on overseas servers. JP-only musics are mostly release lag
+// and are not region-limited.
+const musicRegionLimitedReferenceRegion = "jp"
+
+// musicRegionAvailability holds which successfully synced regions hold each
+// music ID.
+type musicRegionAvailability struct {
+	syncedRegions []string
+	existing      map[string]map[string]struct{}
+}
+
+// loadMusicRegionAvailability checks every music ID against every successfully
+// synced region in one batched store read.
+func (handler *MusicHandler) loadMusicRegionAvailability(ctx context.Context, syncedRegions []string, musicIDs []string) (musicRegionAvailability, error) {
+	existing, err := handler.masterDataSync.ExistingRecordKeys(ctx, syncedRegions, "musics", musicIDs)
+	if err != nil {
+		return musicRegionAvailability{}, fmt.Errorf("check music regions: %w", err)
+	}
+	return musicRegionAvailability{syncedRegions: syncedRegions, existing: existing}, nil
+}
+
+// regions returns the successfully synced regions holding musicID, in the
+// order of syncedRegions.
+func (availability musicRegionAvailability) regions(musicID string) []string {
+	regions := make([]string, 0, len(availability.syncedRegions))
+	for _, region := range availability.syncedRegions {
+		if _, ok := availability.existing[region][musicID]; ok {
+			regions = append(regions, region)
+		}
+	}
+	return regions
+}
+
+// regionLimited returns whether musicID is region-limited, or nil while the
+// reference region is not successfully synced and the answer is unknown.
+func (availability musicRegionAvailability) regionLimited(musicID string) *bool {
+	if !slices.Contains(availability.syncedRegions, musicRegionLimitedReferenceRegion) {
+		return nil
+	}
+	limited := musicIsRegionLimited(availability.existing[musicRegionLimitedReferenceRegion], musicID)
+	return &limited
 }
 
 // musicRecordsByMusicID reads entity's records of musicIDs through the musicId
