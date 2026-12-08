@@ -52,7 +52,7 @@ type MasterDataCacheBatchReader interface {
 
 // MasterDataCacheRecordKeyChecker reports, for several regions in one round
 // trip, which of the given record keys an entity holds, without reading the
-// records. Regions without the entity map to an empty set.
+// records. Only regions holding records of the entity have an entry.
 type MasterDataCacheRecordKeyChecker interface {
 	ExistingRecordKeys(ctx context.Context, regions []string, entity string, keys []string) (map[string]map[string]struct{}, error)
 }
@@ -1961,50 +1961,89 @@ func (usecase *MasterDataSyncUsecase) GetByIDs(ctx context.Context, region strin
 	return records, nil
 }
 
-// ExistingRecordKeys returns, per region, the subset of keys that entity holds
-// there. Every requested region has an entry, empty when it holds none. A
-// store without MasterDataCacheRecordKeyChecker is asked record by record.
-func (usecase *MasterDataSyncUsecase) ExistingRecordKeys(ctx context.Context, regions []string, entity string, keys []string) (map[string]map[string]struct{}, error) {
+// RecordKeyPresence is the answer of ExistingRecordKeys.
+type RecordKeyPresence struct {
+	// Keys holds, for every requested region (lowercase, trimmed), the
+	// requested keys the region stores; empty when it stores none.
+	Keys map[string]map[string]struct{}
+	// HoldsEntity marks the requested regions that store any record of the
+	// entity. A region without records cannot tell a missing key apart from
+	// data it does not have.
+	HoldsEntity map[string]bool
+}
+
+// ExistingRecordKeys reports which of keys entity holds in each region, and
+// which regions hold the entity at all. A store without
+// MasterDataCacheRecordKeyChecker is asked region by region.
+func (usecase *MasterDataSyncUsecase) ExistingRecordKeys(ctx context.Context, regions []string, entity string, keys []string) (RecordKeyPresence, error) {
 	ctx, span := tracing.StartSpan(ctx, "master_data.existing_record_keys", attribute.String("entity", strings.ToLower(strings.TrimSpace(entity))), attribute.Int("request.regions", len(regions)), attribute.Int("request.count", len(keys)))
 	var err error
 	defer func() {
 		tracing.EndSpan(span, err)
 	}()
 
-	existing := make(map[string]map[string]struct{}, len(regions))
-	for _, region := range regions {
-		existing[region] = map[string]struct{}{}
+	presence := RecordKeyPresence{
+		Keys:        make(map[string]map[string]struct{}, len(regions)),
+		HoldsEntity: make(map[string]bool, len(regions)),
 	}
-	if usecase.cache == nil || len(regions) == 0 || len(keys) == 0 {
-		return existing, nil
+	normalized := make([]string, 0, len(regions))
+	for _, region := range regions {
+		region = strings.ToLower(strings.TrimSpace(region))
+		if region == "" {
+			continue
+		}
+		if _, duplicate := presence.Keys[region]; !duplicate {
+			presence.Keys[region] = map[string]struct{}{}
+			normalized = append(normalized, region)
+		}
+	}
+	if usecase.cache == nil || len(normalized) == 0 {
+		return presence, nil
 	}
 	if checker, ok := usecase.cache.(MasterDataCacheRecordKeyChecker); ok {
 		var found map[string]map[string]struct{}
-		found, err = checker.ExistingRecordKeys(ctx, regions, entity, keys)
+		found, err = checker.ExistingRecordKeys(ctx, normalized, entity, keys)
 		if err != nil {
-			return nil, err
+			return RecordKeyPresence{}, err
 		}
 		for region, regionKeys := range found {
-			if _, requested := existing[region]; requested {
-				existing[region] = regionKeys
+			region = strings.ToLower(strings.TrimSpace(region))
+			if _, requested := presence.Keys[region]; !requested {
+				continue
+			}
+			presence.HoldsEntity[region] = true
+			for key := range regionKeys {
+				presence.Keys[region][key] = struct{}{}
 			}
 		}
-		return existing, nil
+		return presence, nil
 	}
 
-	for _, region := range regions {
+	for _, region := range normalized {
+		var holds bool
+		holds, err = usecase.HasEntityRecords(ctx, region, entity)
+		if err != nil {
+			return RecordKeyPresence{}, err
+		}
+		if !holds {
+			continue
+		}
+		presence.HoldsEntity[region] = true
+		if len(keys) == 0 {
+			continue
+		}
 		var records []map[string]any
 		records, err = usecase.GetByIDs(ctx, region, entity, keys)
 		if err != nil {
-			return nil, err
+			return RecordKeyPresence{}, err
 		}
 		for index, record := range records {
 			if record != nil {
-				existing[region][keys[index]] = struct{}{}
+				presence.Keys[region][keys[index]] = struct{}{}
 			}
 		}
 	}
-	return existing, nil
+	return presence, nil
 }
 
 // ListByIndex returns, for each lookup, the records whose indexed fields equal

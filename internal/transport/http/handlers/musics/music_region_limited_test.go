@@ -43,8 +43,11 @@ func regionLimitedMusicCache() *fakeMusicHandlerCache {
 }
 
 func newRegionLimitedRouter(cache *fakeMusicHandlerCache, statuses ...masterdata.SyncStatus) *gin.Engine {
+	return newRegionLimitedRouterWithStatusStore(cache, &fakeMusicHandlerStatusStore{statuses: statuses})
+}
+
+func newRegionLimitedRouterWithStatusStore(cache *fakeMusicHandlerCache, statusStore *fakeMusicHandlerStatusStore) *gin.Engine {
 	gin.SetMode(gin.TestMode)
-	statusStore := &fakeMusicHandlerStatusStore{statuses: statuses}
 	handler := NewMusicHandler(usecase.NewMasterDataSyncUsecase(nil, nil, cache, statusStore, nil, 1))
 	router := gin.New()
 	router.GET("/api/v1/musics/regions/:id/availability", handler.AvailableRegionsByID)
@@ -62,11 +65,50 @@ func allRegionsSynced() []masterdata.SyncStatus {
 }
 
 func jpRunningOthersSynced() []masterdata.SyncStatus {
+	return jpStatusOthersSynced("running")
+}
+
+func jpStatusOthersSynced(jpStatus string) []masterdata.SyncStatus {
 	return []masterdata.SyncStatus{
-		{Region: "jp", Status: "running"},
+		{Region: "jp", Status: jpStatus},
 		{Region: "en", Status: "success"},
 		{Region: "tw", Status: "success"},
 		{Region: "kr", Status: "success"},
+	}
+}
+
+// withoutJPMusics drops JP's musics, as a JP store without the entity (or
+// with record_count = 0) reads.
+func withoutJPMusics(cache *fakeMusicHandlerCache) *fakeMusicHandlerCache {
+	delete(cache.byID["jp"], "musics")
+	cache.byID["jp"]["musicartists"] = map[string]map[string]any{"1": {"id": 1}}
+	return cache
+}
+
+func assertRegionLimitedNull(t *testing.T, raw map[string]any) {
+	t.Helper()
+	value, present := raw["regionLimited"]
+	if !present || value != nil {
+		t.Fatalf("expected regionLimited null, got present=%v value=%v", present, value)
+	}
+}
+
+func assertNotReady(t *testing.T, router *gin.Engine, path string) {
+	t.Helper()
+	resp := doMusicGet(router, path)
+	if resp.Code != http.StatusServiceUnavailable {
+		t.Fatalf("%s: expected status 503, got %d: %s", path, resp.Code, resp.Body.String())
+	}
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if body.Error.Code != "REGION_DATA_NOT_READY" {
+		t.Fatalf("%s: expected REGION_DATA_NOT_READY, got %s", path, resp.Body.String())
 	}
 }
 
@@ -135,9 +177,52 @@ func TestMusicAvailabilityRegionLimitedIsNullWhileJPNotSynced(t *testing.T) {
 	if !reflect.DeepEqual(body.Regions, []string{"en", "kr", "tw"}) {
 		t.Fatalf("expected regions [en kr tw], got %v", body.Regions)
 	}
-	value, present := raw["regionLimited"]
-	if !present || value != nil {
-		t.Fatalf("expected regionLimited null, got present=%v value=%v", present, value)
+	assertRegionLimitedNull(t, raw)
+}
+
+func TestMusicAvailabilityRegionLimitedIsNullWhileJPFailed(t *testing.T) {
+	router := newRegionLimitedRouter(regionLimitedMusicCache(), jpStatusOthersSynced("failed")...)
+
+	_, raw := decodeMusicAvailability(t, router, "3")
+	assertRegionLimitedNull(t, raw)
+}
+
+func TestMusicAvailabilityRegionLimitedIsNullWhileJPHoldsNoMusics(t *testing.T) {
+	router := newRegionLimitedRouter(withoutJPMusics(regionLimitedMusicCache()), allRegionsSynced()...)
+
+	body, raw := decodeMusicAvailability(t, router, "1")
+	if !reflect.DeepEqual(body.Regions, []string{"en", "kr", "tw"}) {
+		t.Fatalf("expected regions [en kr tw], got %v", body.Regions)
+	}
+	assertRegionLimitedNull(t, raw)
+}
+
+func TestMusicAvailabilityUsesPreviousSuccessWhileJPResyncs(t *testing.T) {
+	statusStore := &fakeMusicHandlerStatusStore{
+		statuses: jpRunningOthersSynced(),
+		stable:   []masterdata.SyncStatus{{Region: "jp", Status: "success"}},
+	}
+	router := newRegionLimitedRouterWithStatusStore(regionLimitedMusicCache(), statusStore)
+
+	body, _ := decodeMusicAvailability(t, router, "3")
+	if !reflect.DeepEqual(body.RegionLimited, boolPointer(true)) {
+		t.Fatalf("expected regionLimited true from the previous JP success, got %v", body.RegionLimited)
+	}
+	body, _ = decodeMusicAvailability(t, router, "1")
+	if !reflect.DeepEqual(body.Regions, []string{"en", "jp", "kr", "tw"}) || !reflect.DeepEqual(body.RegionLimited, boolPointer(false)) {
+		t.Fatalf("expected [en jp kr tw] not limited, got %v %v", body.Regions, body.RegionLimited)
+	}
+}
+
+func TestMusicAvailabilityUnknownIDIsNotRegionLimited(t *testing.T) {
+	router := newRegionLimitedRouter(regionLimitedMusicCache(), allRegionsSynced()...)
+
+	body, _ := decodeMusicAvailability(t, router, "999999")
+	if body.Regions == nil || len(body.Regions) != 0 {
+		t.Fatalf("expected empty regions, got %v", body.Regions)
+	}
+	if !reflect.DeepEqual(body.RegionLimited, boolPointer(false)) {
+		t.Fatalf("expected regionLimited false, got %v", body.RegionLimited)
 	}
 }
 
@@ -218,7 +303,20 @@ func TestMusicListItemsCarryAvailableRegionsAndRegionLimited(t *testing.T) {
 }
 
 func TestMusicListRegionLimitedIsNullWhileJPNotSynced(t *testing.T) {
-	body := decodeMusicListRegions(t, newRegionLimitedRouter(regionLimitedMusicCache(), jpRunningOthersSynced()...), "/api/v1/musics/en/list")
+	for _, path := range []string{"/api/v1/musics/en/list", "/api/v1/musics/en/list?spoiler=true"} {
+		t.Run(path, func(t *testing.T) {
+			assertMusicListRegionLimitedNull(t, newRegionLimitedRouter(regionLimitedMusicCache(), jpRunningOthersSynced()...), path)
+		})
+	}
+}
+
+func TestMusicListRegionLimitedIsNullWhileJPHoldsNoMusics(t *testing.T) {
+	assertMusicListRegionLimitedNull(t, newRegionLimitedRouter(withoutJPMusics(regionLimitedMusicCache()), allRegionsSynced()...), "/api/v1/musics/en/list")
+}
+
+func assertMusicListRegionLimitedNull(t *testing.T, router *gin.Engine, path string) {
+	t.Helper()
+	body := decodeMusicListRegions(t, router, path)
 	if len(body.Items) != 4 {
 		t.Fatalf("expected 4 items, got %d", len(body.Items))
 	}
@@ -254,6 +352,21 @@ func TestMusicListRegionLimitedFilterPaginatesFilteredItems(t *testing.T) {
 	assertResponseItemOrder(t, notLimited.Body.Bytes(), []float64{1, 2})
 }
 
+func TestMusicListRegionLimitedFilterReusesOneAvailabilityRead(t *testing.T) {
+	cache := regionLimitedMusicCache()
+	router := newRegionLimitedRouter(cache, allRegionsSynced()...)
+
+	body := decodeMusicListRegions(t, router, "/api/v1/musics/en/list?regionLimited=true")
+	for _, item := range body.Items {
+		if !reflect.DeepEqual(item.RegionLimited, boolPointer(true)) {
+			t.Fatalf("music %v on a regionLimited=true page has regionLimited %v", item.ID, item.RegionLimited)
+		}
+	}
+	if len(cache.existingRecordKeysCalls) != 1 {
+		t.Fatalf("expected one existence read for filter and items, got %+v", cache.existingRecordKeysCalls)
+	}
+}
+
 func TestMusicListRegionLimitedFilterCombinesWithFiltersAndSorting(t *testing.T) {
 	router := newRegionLimitedRouter(regionLimitedMusicCache(), allRegionsSynced()...)
 
@@ -269,21 +382,15 @@ func TestMusicListRegionLimitedFilterCombinesWithFiltersAndSorting(t *testing.T)
 func TestMusicListRegionLimitedFilterNotReadyWhileJPNotSynced(t *testing.T) {
 	router := newRegionLimitedRouter(regionLimitedMusicCache(), jpRunningOthersSynced()...)
 
-	resp := doMusicGet(router, "/api/v1/musics/en/list?regionLimited=true")
-	if resp.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected status 503, got %d: %s", resp.Code, resp.Body.String())
-	}
-	var body struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-	if body.Error.Code != "REGION_DATA_NOT_READY" {
-		t.Fatalf("expected REGION_DATA_NOT_READY, got %s", resp.Body.String())
-	}
+	assertNotReady(t, router, "/api/v1/musics/en/list?regionLimited=true")
+	assertNotReady(t, router, "/api/v1/musics/en/list?regionLimited=false")
+}
+
+func TestMusicListRegionLimitedFilterNotReadyWhileJPHoldsNoMusics(t *testing.T) {
+	router := newRegionLimitedRouter(withoutJPMusics(regionLimitedMusicCache()), allRegionsSynced()...)
+
+	assertNotReady(t, router, "/api/v1/musics/en/list?regionLimited=true")
+	assertNotReady(t, router, "/api/v1/musics/en/list?regionLimited=false")
 }
 
 func TestMusicListInvalidRegionLimitedReturnsBadRequest(t *testing.T) {

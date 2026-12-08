@@ -4366,7 +4366,7 @@
         },
         "/musics/regions/{id}/availability": {
             "get": {
-                "description": "regions lists the successfully synced regions whose master data holds the music ID.\nregionLimited is true when JP is successfully synced and has no record with the ID\n(an overseas-only song), false when JP has it, and null while JP is not successfully synced.",
+                "description": "regions lists the successfully synced regions whose master data holds the music ID.\nregionLimited is true when JP is successfully synced and holds musics, has no record with the ID,\nand another successfully synced region has it (an overseas-only song); false otherwise, including\nan ID no region has; null while JP is not successfully synced or holds no musics.",
                 "produces": [
                     "application/json"
                 ],
@@ -4496,7 +4496,7 @@
                     },
                     {
                         "type": "boolean",
-                        "description": "Filter musics by whether they are region-limited: JP is successfully synced and has no record with the music ID. Returns 503 REGION_DATA_NOT_READY while JP is not successfully synced",
+                        "description": "Filter musics by whether they are region-limited (see regionLimited on the items). Returns 503 REGION_DATA_NOT_READY while JP is not successfully synced or holds no musics",
                         "name": "regionLimited",
                         "in": "query"
                     },
@@ -9307,6 +9307,10 @@
         },
         "shared.MusicListItemResponse": {
             "type": "object",
+            "required": [
+                "availableRegions",
+                "regionLimited"
+            ],
             "properties": {
                 "arranger": {},
                 "assetbundleName": {},
@@ -9343,7 +9347,7 @@
                 "pronunciation": {},
                 "publishedAt": {},
                 "regionLimited": {
-                    "description": "True when JP master data is successfully synced and has no record with\nthis ID (an overseas-only song); null while JP is not successfully synced.",
+                    "description": "True when JP is successfully synced and holds musics but has no record\nwith this ID while another successfully synced region has it (an\noverseas-only song); false otherwise, including an ID no region has;\nnull while JP is not successfully synced or holds no musics.",
                     "type": "boolean",
                     "x-nullable": true
                 },
@@ -9428,9 +9432,13 @@
         },
         "shared.MusicRegionAvailabilityResponse": {
             "type": "object",
+            "required": [
+                "regionLimited",
+                "regions"
+            ],
             "properties": {
                 "regionLimited": {
-                    "description": "True when JP master data is successfully synced and has no record with\nthis ID (an overseas-only song); null while JP is not successfully synced.",
+                    "description": "True when JP is successfully synced and holds musics but has no record\nwith this ID while another successfully synced region has it (an\noverseas-only song); false otherwise, including an ID no region has;\nnull while JP is not successfully synced or holds no musics.",
                     "type": "boolean",
                     "x-nullable": true
                 },

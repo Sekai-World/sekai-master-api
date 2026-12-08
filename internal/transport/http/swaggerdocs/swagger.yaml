@@ -1844,8 +1844,10 @@ definitions:
       publishedAt: {}
       regionLimited:
         description: |-
-          True when JP master data is successfully synced and has no record with
-          this ID (an overseas-only song); null while JP is not successfully synced.
+          True when JP is successfully synced and holds musics but has no record
+          with this ID while another successfully synced region has it (an
+          overseas-only song); false otherwise, including an ID no region has;
+          null while JP is not successfully synced or holds no musics.
         type: boolean
         x-nullable: true
       releaseCondition:
@@ -1857,6 +1859,9 @@ definitions:
           type: string
         type: array
       title: {}
+    required:
+    - availableRegions
+    - regionLimited
     type: object
   shared.MusicListResponse:
     properties:
@@ -1909,14 +1914,19 @@ definitions:
     properties:
       regionLimited:
         description: |-
-          True when JP master data is successfully synced and has no record with
-          this ID (an overseas-only song); null while JP is not successfully synced.
+          True when JP is successfully synced and holds musics but has no record
+          with this ID while another successfully synced region has it (an
+          overseas-only song); false otherwise, including an ID no region has;
+          null while JP is not successfully synced or holds no musics.
         type: boolean
         x-nullable: true
       regions:
         items:
           type: string
         type: array
+    required:
+    - regionLimited
+    - regions
     type: object
   shared.MusicSoundTrackCategoryResponse:
     properties:
@@ -6390,9 +6400,9 @@ paths:
         in: query
         name: hasAppend
         type: boolean
-      - description: 'Filter musics by whether they are region-limited: JP is successfully
-          synced and has no record with the music ID. Returns 503 REGION_DATA_NOT_READY
-          while JP is not successfully synced'
+      - description: Filter musics by whether they are region-limited (see regionLimited
+          on the items). Returns 503 REGION_DATA_NOT_READY while JP is not successfully
+          synced or holds no musics
         in: query
         name: regionLimited
         type: boolean
@@ -6430,8 +6440,9 @@ paths:
     get:
       description: |-
         regions lists the successfully synced regions whose master data holds the music ID.
-        regionLimited is true when JP is successfully synced and has no record with the ID
-        (an overseas-only song), false when JP has it, and null while JP is not successfully synced.
+        regionLimited is true when JP is successfully synced and holds musics, has no record with the ID,
+        and another successfully synced region has it (an overseas-only song); false otherwise, including
+        an ID no region has; null while JP is not successfully synced or holds no musics.
       parameters:
       - description: Music ID
         in: path
