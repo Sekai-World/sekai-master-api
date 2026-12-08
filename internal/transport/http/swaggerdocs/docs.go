@@ -4374,6 +4374,7 @@ const docTemplate = `{
         },
         "/musics/regions/{id}/availability": {
             "get": {
+                "description": "regions lists the successfully synced regions whose master data holds the music ID.\nregionLimited is true when JP is successfully synced and holds musics, has no record with the ID,\nand another successfully synced region has it (an overseas-only song); false otherwise, including\nan ID no region has; null while JP is not successfully synced or holds no musics.",
                 "produces": [
                     "application/json"
                 ],
@@ -4394,7 +4395,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/shared.RegionAvailabilityResponse"
+                            "$ref": "#/definitions/shared.MusicRegionAvailabilityResponse"
                         }
                     },
                     "400": {
@@ -4499,6 +4500,12 @@ const docTemplate = `{
                         "type": "boolean",
                         "description": "Filter musics by whether they have append difficulty",
                         "name": "hasAppend",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Filter musics by whether they are region-limited (see regionLimited on the items). Returns 503 REGION_DATA_NOT_READY while JP is not successfully synced or holds no musics",
+                        "name": "regionLimited",
                         "in": "query"
                     },
                     {
@@ -9308,9 +9315,20 @@ const docTemplate = `{
         },
         "shared.MusicListItemResponse": {
             "type": "object",
+            "required": [
+                "availableRegions",
+                "regionLimited"
+            ],
             "properties": {
                 "arranger": {},
                 "assetbundleName": {},
+                "availableRegions": {
+                    "description": "Successfully synced regions whose master data holds this music ID.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "categories": {
                     "type": "array",
                     "items": {
@@ -9336,6 +9354,11 @@ const docTemplate = `{
                 "lyricist": {},
                 "pronunciation": {},
                 "publishedAt": {},
+                "regionLimited": {
+                    "description": "True when JP is successfully synced and holds musics but has no record\nwith this ID while another successfully synced region has it (an\noverseas-only song); false otherwise, including an ID no region has;\nnull while JP is not successfully synced or holds no musics.",
+                    "type": "boolean",
+                    "x-nullable": true
+                },
                 "releaseCondition": {
                     "$ref": "#/definitions/shared.ReleaseConditionResponse"
                 },
@@ -9412,6 +9435,26 @@ const docTemplate = `{
                 },
                 "videoLink": {
                     "type": "string"
+                }
+            }
+        },
+        "shared.MusicRegionAvailabilityResponse": {
+            "type": "object",
+            "required": [
+                "regionLimited",
+                "regions"
+            ],
+            "properties": {
+                "regionLimited": {
+                    "description": "True when JP is successfully synced and holds musics but has no record\nwith this ID while another successfully synced region has it (an\noverseas-only song); false otherwise, including an ID no region has;\nnull while JP is not successfully synced or holds no musics.",
+                    "type": "boolean",
+                    "x-nullable": true
+                },
+                "regions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

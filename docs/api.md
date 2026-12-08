@@ -52,7 +52,8 @@ Swagger UI is available only in `development` and `test`:
 - `GET /api/v1/cards/:region/:id`
 - `GET /api/v1/cards/:region/:id/params`
 - `GET /api/v1/cards/:region/:id/episodes`
-- `GET /api/v1/musics/:region/list?page=1&page_size=20`
+- `GET /api/v1/musics/:region/list?page=1&page_size=20&regionLimited=true|false`
+- `GET /api/v1/musics/regions/:id/availability`
 - `GET /api/v1/musics/:region/:id/difficulties`
 - `GET /api/v1/musics/:region/:id/vocals`
 - `GET /api/v1/musics/:region/:id/detail`
@@ -81,6 +82,27 @@ store read errors retain `MUSIC_QUERY_ERROR`. See the workspace
 [vocal character ID namespaces](../../docs/game-data-knowledge/music.md#vocal-角色-id-命名空间)
 for master-data relationships and the JP 812 example. This adds no public
 `outsideCharacters` endpoint or request-time upstream fetches.
+
+Music region availability: `GET /api/v1/musics/regions/:id/availability` returns
+`regions`, the regions whose current sync status is `success` and whose
+`musics` hold the ID, and `regionLimited`. Music list items carry the same pair
+as `availableRegions` and `regionLimited`; both are always present.
+`regionLimited` is `true` when JP is successfully synced and holds musics, has
+no music with the ID, and another successfully synced region has it (a song
+that exists only on overseas servers). It is `false` otherwise, including for
+a JP-only song and for an ID no region has. It is `null` while JP is not
+successfully synced or holds no `musics` records, so a JP re-sync or an empty
+JP store never marks every song as limited; while JP re-syncs, its previous
+successful sync still counts, as for every read. The list filter
+`regionLimited=true|false` combines with the other filters, sorting, and
+pagination (totals count the filtered list); while JP's answer is `null` it
+returns `503 REGION_DATA_NOT_READY`. Region membership is read in one store
+statement over the stored order keys of each region's `musics` entity
+(`ExistingRecordKeys`), not with one record read per region: for the page, or,
+with the filter, once for every music the filter sees, and the page's items
+reuse that read. Because these answers depend on JP's sync status, not only on
+the requested region's data, both routes must stay out of the response cache
+allowlist (`TestCachedRoutesExcludeMusicRegionAvailability`).
 
 Generic master-data lookup lists and the `boosts`, `comics`, `costume2ds`, `mysekaiPhotoDecorations`, MySekai fixture, material, music record, and shop, `honors`, and `bondsHonors` lists accept a positive `page` and a `page_size` from 1 to 100 (default 20). Requests with `page_size` greater than 100 return `400 INVALID_REQUEST`.
 

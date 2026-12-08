@@ -1817,6 +1817,12 @@ definitions:
     properties:
       arranger: {}
       assetbundleName: {}
+      availableRegions:
+        description: Successfully synced regions whose master data holds this music
+          ID.
+        items:
+          type: string
+        type: array
       categories:
         items:
           type: string
@@ -1836,6 +1842,14 @@ definitions:
       lyricist: {}
       pronunciation: {}
       publishedAt: {}
+      regionLimited:
+        description: |-
+          True when JP is successfully synced and holds musics but has no record
+          with this ID while another successfully synced region has it (an
+          overseas-only song); false otherwise, including an ID no region has;
+          null while JP is not successfully synced or holds no musics.
+        type: boolean
+        x-nullable: true
       releaseCondition:
         $ref: '#/definitions/shared.ReleaseConditionResponse'
       selfDancerPosition: {}
@@ -1845,6 +1859,9 @@ definitions:
           type: string
         type: array
       title: {}
+    required:
+    - availableRegions
+    - regionLimited
     type: object
   shared.MusicListResponse:
     properties:
@@ -1892,6 +1909,24 @@ definitions:
     - id
     - musicId
     - videoLink
+    type: object
+  shared.MusicRegionAvailabilityResponse:
+    properties:
+      regionLimited:
+        description: |-
+          True when JP is successfully synced and holds musics but has no record
+          with this ID while another successfully synced region has it (an
+          overseas-only song); false otherwise, including an ID no region has;
+          null while JP is not successfully synced or holds no musics.
+        type: boolean
+        x-nullable: true
+      regions:
+        items:
+          type: string
+        type: array
+    required:
+    - regionLimited
+    - regions
     type: object
   shared.MusicSoundTrackCategoryResponse:
     properties:
@@ -6365,6 +6400,12 @@ paths:
         in: query
         name: hasAppend
         type: boolean
+      - description: Filter musics by whether they are region-limited (see regionLimited
+          on the items). Returns 503 REGION_DATA_NOT_READY while JP is not successfully
+          synced or holds no musics
+        in: query
+        name: regionLimited
+        type: boolean
       - description: Sort field
         in: query
         name: sort_by
@@ -6397,6 +6438,11 @@ paths:
       - musics
   /musics/regions/{id}/availability:
     get:
+      description: |-
+        regions lists the successfully synced regions whose master data holds the music ID.
+        regionLimited is true when JP is successfully synced and holds musics, has no record with the ID,
+        and another successfully synced region has it (an overseas-only song); false otherwise, including
+        an ID no region has; null while JP is not successfully synced or holds no musics.
       parameters:
       - description: Music ID
         in: path
@@ -6409,7 +6455,7 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/shared.RegionAvailabilityResponse'
+            $ref: '#/definitions/shared.MusicRegionAvailabilityResponse'
         "400":
           description: Bad Request
           schema:

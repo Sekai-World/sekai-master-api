@@ -25,6 +25,14 @@ type fakeMusicHandlerCache struct {
 	listTotal    int
 	hasRecords   map[string]map[string]bool
 	getByIDCalls []fakeMusicGetByIDCall
+
+	existingRecordKeysCalls []fakeMusicExistingRecordKeysCall
+}
+
+type fakeMusicExistingRecordKeysCall struct {
+	regions []string
+	entity  string
+	keys    []string
 }
 
 type fakeMusicGetByIDCall struct {
@@ -41,6 +49,13 @@ type fakeMusicGetByIDsCall struct {
 
 type fakeMusicHandlerStatusStore struct {
 	statuses []masterdata.SyncStatus
+	// stable is the latest finished status per region, served in place of a
+	// running one.
+	stable []masterdata.SyncStatus
+}
+
+func (store *fakeMusicHandlerStatusStore) ListLatestStable(_ context.Context) ([]masterdata.SyncStatus, error) {
+	return store.stable, nil
 }
 
 func newReadyMusicHandler(cache usecase.MasterDataCache) *MusicHandler {
@@ -85,6 +100,28 @@ func (cache *fakeMusicHandlerCache) GetByID(_ context.Context, region string, en
 		return nil, false, nil
 	}
 	return record, true, nil
+}
+
+func (cache *fakeMusicHandlerCache) ExistingRecordKeys(_ context.Context, regions []string, entity string, keys []string) (map[string]map[string]struct{}, error) {
+	cache.existingRecordKeysCalls = append(cache.existingRecordKeysCalls, fakeMusicExistingRecordKeysCall{
+		regions: append([]string(nil), regions...),
+		entity:  entity,
+		keys:    append([]string(nil), keys...),
+	})
+	// Like the store, only regions holding records of entity get an entry.
+	existing := make(map[string]map[string]struct{}, len(regions))
+	for _, region := range regions {
+		if len(cache.byID[region][entity]) == 0 {
+			continue
+		}
+		existing[region] = map[string]struct{}{}
+		for _, key := range keys {
+			if _, ok := cache.byID[region][entity][key]; ok {
+				existing[region][key] = struct{}{}
+			}
+		}
+	}
+	return existing, nil
 }
 
 func (cache *fakeMusicHandlerCache) ListAll(_ context.Context, _, entity string) ([]map[string]any, error) {

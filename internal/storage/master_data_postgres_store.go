@@ -771,6 +771,76 @@ SELECT record_count, order_keys FROM master_entities WHERE region = $1 AND entit
 	return items, total, nil
 }
 
+// ExistingRecordKeys returns, for each requested region that holds records of
+// entity, the subset of keys stored there, in one statement over the entity
+// rows' stored order keys (primary-key reads of master_entities; no record
+// block is read). A region without records of the entity has no entry, so
+// callers can tell "holds none of the keys" from "does not hold the entity".
+// A bare ID never matches a record of a composite-key entity.
+func (store *PostgresMasterDataStore) ExistingRecordKeys(ctx context.Context, regions []string, entity string, keys []string) (_ map[string]map[string]struct{}, err error) {
+	ctx, span := tracing.StartSpan(ctx, "postgres.master_data.existing_record_keys", attribute.String("entity", normalizeKey(entity)), attribute.Int("request.regions", len(regions)), attribute.Int("request.count", len(keys)))
+	defer func() { tracing.EndSpan(span, err) }()
+
+	entityName := normalizeKey(entity)
+	existing := make(map[string]map[string]struct{}, len(regions))
+	regionNames := make([]string, 0, len(regions))
+	seen := make(map[string]struct{}, len(regions))
+	for _, region := range regions {
+		regionName := normalizeKey(region)
+		if regionName == "" {
+			continue
+		}
+		if _, duplicate := seen[regionName]; !duplicate {
+			seen[regionName] = struct{}{}
+			regionNames = append(regionNames, regionName)
+		}
+	}
+	if entityName == "" || len(regionNames) == 0 {
+		return existing, nil
+	}
+	wanted := make(map[string]struct{}, len(keys))
+	if !masterdata.UsesCompositeKey(entityName) {
+		for _, key := range keys {
+			if key = strings.TrimSpace(key); key != "" {
+				wanted[key] = struct{}{}
+			}
+		}
+	}
+
+	rows, err := store.pool.Query(ctx, `
+SELECT region, order_keys FROM master_entities
+WHERE region = ANY($1::text[]) AND entity = $2 AND record_count > 0`, regionNames, entityName)
+	if err != nil {
+		return nil, fmt.Errorf("read order keys entity %s: %w", entityName, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var regionName string
+		var orderBody []byte
+		if err := rows.Scan(&regionName, &orderBody); err != nil {
+			return nil, fmt.Errorf("read order keys entity %s: %w", entityName, err)
+		}
+		found := map[string]struct{}{}
+		existing[regionName] = found
+		if len(wanted) == 0 {
+			continue
+		}
+		orderKeys, err := decodeOrderKeys(orderBody)
+		if err != nil {
+			return nil, fmt.Errorf("order keys region %s entity %s: %w", regionName, entityName, err)
+		}
+		for _, key := range orderKeys {
+			if _, ok := wanted[key]; ok {
+				found[key] = struct{}{}
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read order keys entity %s: %w", entityName, err)
+	}
+	return existing, nil
+}
+
 // listByIndexQuery reads, in one statement, the entity's index version and
 // record count (kind 0), the postings of the looked-up keys (kind 1) and,
 // when the index is current, the blocks holding every posted record (kind 2).
