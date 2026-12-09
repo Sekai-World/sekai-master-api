@@ -18,6 +18,11 @@ import (
 // because they compute their answer. A route may be added only if its
 // response depends on nothing but its path, query, the region's stored data,
 // the build, and time reported through cachehint.ValidUntil.
+//
+// Known exception: the event detail also carries availableRegions (on the
+// event and on each of its songs), which depend on every region's sync state.
+// Those fields can lag behind another region's sync until this region's next
+// sync or the cache TTL (docs/api.md).
 var cachedRoutes = []string{
 	"/api/v1/costume3ds/:region/list",
 	"/api/v1/costume3dOutfits/:region/list",
