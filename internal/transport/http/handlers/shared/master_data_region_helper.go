@@ -41,6 +41,18 @@ func RegionReadyForEntity(ctx context.Context, masterDataSync *usecase.MasterDat
 	return masterDataSync.HasSuccessfulSync(ctx, normalizedRegion)
 }
 
+// RegionsHoldingKey returns the regions of syncedRegions whose presence (one
+// batched ExistingRecordKeys read) holds key, in the order of syncedRegions.
+func RegionsHoldingKey(syncedRegions []string, presence usecase.RecordKeyPresence, key string) []string {
+	regions := make([]string, 0, len(syncedRegions))
+	for _, region := range syncedRegions {
+		if _, ok := presence.Keys[region][key]; ok {
+			regions = append(regions, region)
+		}
+	}
+	return regions
+}
+
 func EnsureRegionReadyForEntityRecords(c *gin.Context, masterDataSync *usecase.MasterDataSyncUsecase, region string, entity string) bool {
 	if masterDataSync == nil {
 		return true

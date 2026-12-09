@@ -8021,9 +8021,19 @@ const docTemplate = `{
         },
         "shared.EventMusicResponse": {
             "type": "object",
+            "required": [
+                "availableRegions"
+            ],
             "properties": {
                 "assetbundleName": {
                     "type": "string"
+                },
+                "availableRegions": {
+                    "description": "Successfully synced regions whose master data holds this music ID, as\navailableRegions on music list items.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "eventId": {
                     "type": "integer"

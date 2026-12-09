@@ -484,3 +484,40 @@ func (store *fakeMasterDataRegionHelperStatusStore) List(_ context.Context) ([]m
 	}
 	return store.statuses, nil
 }
+
+func TestRegionsHoldingKey(t *testing.T) {
+	presence := usecase.RecordKeyPresence{
+		Keys: map[string]map[string]struct{}{
+			"en": {"1": {}},
+			"jp": {"1": {}, "2": {}},
+			"tw": {},
+		},
+	}
+	cases := []struct {
+		name          string
+		syncedRegions []string
+		presence      usecase.RecordKeyPresence
+		key           string
+		want          []string
+	}{
+		{name: "nil synced regions", syncedRegions: nil, presence: presence, key: "1", want: []string{}},
+		{name: "empty synced regions", syncedRegions: []string{}, presence: presence, key: "1", want: []string{}},
+		{name: "keeps synced order", syncedRegions: []string{"en", "jp", "tw"}, presence: presence, key: "1", want: []string{"en", "jp"}},
+		{name: "region missing from presence", syncedRegions: []string{"kr", "jp"}, presence: presence, key: "2", want: []string{"jp"}},
+		{name: "empty presence", syncedRegions: []string{"jp"}, presence: usecase.RecordKeyPresence{}, key: "1", want: []string{}},
+		{name: "empty key", syncedRegions: []string{"en", "jp"}, presence: presence, key: "", want: []string{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RegionsHoldingKey(tc.syncedRegions, tc.presence, tc.key)
+			if got == nil || len(got) != len(tc.want) {
+				t.Fatalf("RegionsHoldingKey = %#v, want %#v", got, tc.want)
+			}
+			for index := range got {
+				if got[index] != tc.want[index] {
+					t.Fatalf("RegionsHoldingKey = %#v, want %#v", got, tc.want)
+				}
+			}
+		})
+	}
+}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"sekai-master-api/internal/domain/masterdata"
 	"sekai-master-api/internal/transport/http/cachehint"
 	"sekai-master-api/internal/transport/http/handlers/shared"
 	"sekai-master-api/internal/transport/http/response"
@@ -1182,11 +1183,53 @@ func (handler *EventHandler) enrichEventCards(ctx context.Context, region string
 }
 
 func (handler *EventHandler) enrichEventMusics(ctx context.Context, region string, items []map[string]any) error {
-	return handler.enrichEventRelationItems(ctx, region, items, "musicId", "musics", []string{
+	if err := handler.enrichEventRelationItems(ctx, region, items, "musicId", "musics", []string{
 		"title",
 		"name",
 		"assetbundleName",
-	})
+	}); err != nil {
+		return err
+	}
+	return handler.addEventMusicAvailableRegions(ctx, items)
+}
+
+// addEventMusicAvailableRegions sets availableRegions on every item: the
+// successfully synced regions whose musics hold its musicId, as on music list
+// items. Every music is checked against every region in one batched store read.
+func (handler *EventHandler) addEventMusicAvailableRegions(ctx context.Context, items []map[string]any) error {
+	if len(items) == 0 {
+		return nil
+	}
+	// Keys are spelled as stored (masterdata.FormatRecordID); an item without
+	// a musicId gets no regions.
+	itemMusicIDs := make([]string, len(items))
+	musicIDs := make([]string, 0, len(items))
+	for index, item := range items {
+		if value := item["musicId"]; value != nil {
+			itemMusicIDs[index] = masterdata.FormatRecordID(value)
+		}
+		if itemMusicIDs[index] != "" {
+			musicIDs = append(musicIDs, itemMusicIDs[index])
+		}
+	}
+	if len(musicIDs) == 0 {
+		for _, item := range items {
+			item["availableRegions"] = []string{}
+		}
+		return nil
+	}
+	syncedRegions, err := handler.masterDataSync.SuccessfulSyncRegions(ctx)
+	if err != nil {
+		return err
+	}
+	presence, err := handler.masterDataSync.ExistingRecordKeys(ctx, syncedRegions, "musics", musicIDs)
+	if err != nil {
+		return err
+	}
+	for index, item := range items {
+		item["availableRegions"] = shared.RegionsHoldingKey(syncedRegions, presence, itemMusicIDs[index])
+	}
+	return nil
 }
 
 func (handler *EventHandler) enrichEventRelationItems(ctx context.Context, region string, items []map[string]any, idField string, entity string, fields []string) error {

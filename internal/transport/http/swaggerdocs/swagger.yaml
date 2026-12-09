@@ -921,6 +921,13 @@ definitions:
     properties:
       assetbundleName:
         type: string
+      availableRegions:
+        description: |-
+          Successfully synced regions whose master data holds this music ID, as
+          availableRegions on music list items.
+        items:
+          type: string
+        type: array
       eventId:
         type: integer
       musicId:
@@ -933,6 +940,8 @@ definitions:
         type: integer
       title:
         type: string
+    required:
+    - availableRegions
     type: object
   shared.EventMusicsResponse:
     properties:

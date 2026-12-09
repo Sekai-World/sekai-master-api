@@ -927,13 +927,7 @@ func musicRecordIDs(records []map[string]any) []string {
 // regions returns the successfully synced regions holding musicID, in the
 // order of syncedRegions.
 func (availability musicRegionAvailability) regions(musicID string) []string {
-	regions := make([]string, 0, len(availability.syncedRegions))
-	for _, region := range availability.syncedRegions {
-		if _, ok := availability.presence.Keys[region][musicID]; ok {
-			regions = append(regions, region)
-		}
-	}
-	return regions
+	return shared.RegionsHoldingKey(availability.syncedRegions, availability.presence, musicID)
 }
 
 // referenceKnown reports whether the reference region is successfully synced
