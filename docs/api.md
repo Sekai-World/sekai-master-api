@@ -63,6 +63,7 @@ Swagger UI is available only in `development` and `test`:
 - `GET /api/v1/events/:region/list?page=1&page_size=20&id=<id>&name=<kw>&unit=<kw>&event_type=<kw>&sort_by=id|startAt&sort_order=asc|desc`
 - `GET /api/v1/events/:region/:id`
 - `GET /api/v1/events/:region/:id/detail`
+- `GET /api/v1/events/:region/:id/musics`
 - `GET /api/v1/events/:region/:id/rewards`
 - `GET /api/v1/events/:region/:id/honor-bonuses`
 - `GET /api/v1/virtualLives/:region/list?page=1&page_size=20&id=<id>&name=<kw>&virtual_live_type=<kw>&sort_by=id|startAt&sort_order=asc|desc`
@@ -133,6 +134,21 @@ Costume3D outfit endpoints group the normalized costumes by name into one outfit
 Mission endpoints allow only the explicit `storyMissions`, `characterMissionV2s`, and `normalMissions` families. They use typed family-specific projections and omit unknown upstream fields. Lists support positive `id` and `event_id` filters; `character_id` is supported only for `characterMissionV2s`. `sort_by` and `sort_order=asc|desc` are validated per family, and pagination is applied after normalization. Reward references are typed and keep `status: unresolved` when a resource-box purpose or unique same-region relationship cannot be established. Resource-box IDs are shared across purposes, so a reference without its own purpose prefers the family's purpose: story missions (which store only a top-level `resourceBoxId`) use `story_mission`, reward entries whose `missionType` ends in `_mission` use `mission_reward`, and normal mission rewards stored as bare box-ID groups (TW/KR/CN `[[5]]`) also use `mission_reward`; when no box of that purpose matches, the ID-only match still applies. Character ranks also carry `totalExp`, the cumulative character rank EXP to reach that rank, from the same-region `levels` records with `levelType: character` (JP 175 ranks, other regions 160; KR values differ). Where a resource box does not embed `details` (TW/KR/CN), mission and character-rank rewards join them from `resourceboxdetails` by `(resourceBoxPurpose, resourceBoxId)`. Reward details for gacha tickets, materials, skill practice tickets, boost items, MySekai materials and tools, stamps, and virtual live archive items also carry the item's same-region `resourceName` (the same flat fields appear on event ranking and virtual live reward details), joined from `gachatickets`, `materials`, `skillpracticetickets`, `boostitems`, `mysekaiMaterials`, `mysekaiTools`, `stamps`, and `virtualLiveTransitionItems` by `resourceId`; all but materials, skill practice tickets, and boost items add `resourceAssetbundleName`, which their icon path needs (`thumbnail/gacha_ticket/{assetbundleName}.webp`, `mysekai/thumbnail/material/{iconAssetbundleName}.webp`, `mysekai/thumbnail/tool/{assetbundleName}.webp`, `stamp/{assetbundleName}/{assetbundleName}.webp`, `thumbnail/virtual_live_transition_item/{assetbundleName}.webp`). Stamp bundles do not follow stamp IDs. Resource boxes and details are read through their relation indexes (`ListByIndex`) and these item entities with `GetByIDs`, per request and only for the records the request references (see [Master Data](master-data.md#keys-indexes-and-projections)); no cross-region fallback is used.
 
 The unit profile members endpoint resolves the unit profile using the trimmed, normalized `unit` value and returns an `items` envelope. Each usable member includes the membership `id`, `gameCharacterId`, `unit`, `colorCode`, and joined character fields when present: `firstName`, `givenName`, `firstNameEnglish`, `givenNameEnglish`, and `resourceId`. Items are ordered by ascending numeric `gameCharacterId`. Membership records whose referenced game character is missing are excluded.
+
+Event music items, from `GET /api/v1/events/:region/:id/musics` and in the
+event detail's `musics.items`, carry a required `availableRegions`: the
+regions whose current sync status is `success` and whose `musics` hold the
+item's `musicId`, sorted, with the same meaning as `availableRegions` on music
+list items (a region that is not successfully synced, or holds no `musics`, is
+left out; an ID no region holds gets `[]`). They do not carry `regionLimited`.
+All of the event's music IDs are checked in one `ExistingRecordKeys` store
+statement after one sync-status read; an event without musics skips both.
+Unknown availability never fails the request; a store read error returns
+`500 EVENT_QUERY_ERROR`, as other event music reads do. The musics route stays
+out of the response cache allowlist (`TestCachedRoutesExcludeMusicRegionAvailability`).
+The cached event detail already carries cross-region `availableRegions` for the
+event, so its music availability, like that field, refreshes when the requested
+region's next completed sync changes the cache key, or at `CACHE_TTL_SECONDS`.
 
 Event list filters are optional and matched together. `id` is an exact match; `name`, `unit`, and `event_type` are case-insensitive partial matches. `unit` and `event_type` accept comma-separated multiple values, and `unit` is matched against `eventStoryUnits.unit`.
 

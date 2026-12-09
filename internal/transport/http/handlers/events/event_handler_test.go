@@ -26,6 +26,15 @@ type fakeEventHandlerCache struct {
 	listByEntity   map[string]map[string][]map[string]any
 	storeCallCount int
 	hasRecords     map[string]map[string]bool
+
+	existingRecordKeysCalls []fakeEventExistingRecordKeysCall
+	existingRecordKeysErr   error
+}
+
+type fakeEventExistingRecordKeysCall struct {
+	regions []string
+	entity  string
+	keys    []string
 }
 
 type fakeEventHandlerStatusStore struct {
@@ -210,6 +219,33 @@ func (cache *fakeEventHandlerCache) HasEntityRecords(_ context.Context, region s
 		return len(cache.byID[region][entity]) > 0 || len(cache.listByEntity[region][entity]) > 0, nil
 	}
 	return cache.hasRecords[region][entity], nil
+}
+
+// ExistingRecordKeys answers like the store: an entry only for regions
+// holding records of entity, with the requested keys they hold.
+func (cache *fakeEventHandlerCache) ExistingRecordKeys(_ context.Context, regions []string, entity string, keys []string) (map[string]map[string]struct{}, error) {
+	cache.existingRecordKeysCalls = append(cache.existingRecordKeysCalls, fakeEventExistingRecordKeysCall{
+		regions: append([]string(nil), regions...),
+		entity:  entity,
+		keys:    append([]string(nil), keys...),
+	})
+	if cache.existingRecordKeysErr != nil {
+		return nil, cache.existingRecordKeysErr
+	}
+	existing := make(map[string]map[string]struct{}, len(regions))
+	for _, region := range regions {
+		records := cache.byID[region][entity]
+		if len(records) == 0 {
+			continue
+		}
+		existing[region] = map[string]struct{}{}
+		for _, key := range keys {
+			if _, ok := records[key]; ok {
+				existing[region][key] = struct{}{}
+			}
+		}
+	}
+	return existing, nil
 }
 
 func TestEventByIDEndpointOmitsRankingRewardsField(t *testing.T) {

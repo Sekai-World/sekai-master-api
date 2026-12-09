@@ -1091,6 +1091,9 @@ type EventMusicResponse struct {
 	Name             string                    `json:"name,omitempty"`
 	AssetbundleName  string                    `json:"assetbundleName,omitempty"`
 	ReleaseCondition *ReleaseConditionResponse `json:"releaseCondition,omitempty"`
+	// Successfully synced regions whose master data holds this music ID, as
+	// availableRegions on music list items.
+	AvailableRegions []string `json:"availableRegions" binding:"required"`
 }
 
 type EventMusicsResponse struct {
