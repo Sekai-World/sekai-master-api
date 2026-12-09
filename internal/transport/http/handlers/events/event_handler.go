@@ -1200,10 +1200,6 @@ func (handler *EventHandler) addEventMusicAvailableRegions(ctx context.Context, 
 	if len(items) == 0 {
 		return nil
 	}
-	syncedRegions, err := handler.masterDataSync.SuccessfulSyncRegions(ctx)
-	if err != nil {
-		return err
-	}
 	// Keys are spelled as stored (masterdata.FormatRecordID); an item without
 	// a musicId gets no regions.
 	itemMusicIDs := make([]string, len(items))
@@ -1215,6 +1211,16 @@ func (handler *EventHandler) addEventMusicAvailableRegions(ctx context.Context, 
 		if itemMusicIDs[index] != "" {
 			musicIDs = append(musicIDs, itemMusicIDs[index])
 		}
+	}
+	if len(musicIDs) == 0 {
+		for _, item := range items {
+			item["availableRegions"] = []string{}
+		}
+		return nil
+	}
+	syncedRegions, err := handler.masterDataSync.SuccessfulSyncRegions(ctx)
+	if err != nil {
+		return err
 	}
 	presence, err := handler.masterDataSync.ExistingRecordKeys(ctx, syncedRegions, "musics", musicIDs)
 	if err != nil {
