@@ -862,6 +862,10 @@ func (handler *MusicHandler) buildMusicList(ctx context.Context, region string, 
 	if err != nil {
 		return nil, err
 	}
+	vocalCharacterIDs, err := handler.loadMusicVocalCharacterIDs(ctx, region, musicIDs)
+	if err != nil {
+		return nil, err
+	}
 	related, err := handler.prefetchMusicRelations(ctx, region, records)
 	if err != nil {
 		return nil, err
@@ -880,6 +884,10 @@ func (handler *MusicHandler) buildMusicList(ctx context.Context, region string, 
 		item["tags"] = tags[musicID]
 		if item["tags"] == nil {
 			item["tags"] = []string{}
+		}
+		item["vocalCharacterIds"] = vocalCharacterIDs[musicID]
+		if item["vocalCharacterIds"] == nil {
+			item["vocalCharacterIds"] = []string{}
 		}
 		recordID := masterdata.RecordID(record)
 		item["availableRegions"] = availability.regions(recordID)
@@ -1045,6 +1053,65 @@ func (handler *MusicHandler) loadMusicTagRecords(ctx context.Context, region str
 	}
 
 	return tags, nil
+}
+
+// loadMusicVocalCharacterIDs returns, per music ID, the distinct game
+// character IDs that sing any of its vocals (characters and overrideCharas),
+// sorted numerically. Outside characters are left out.
+func (handler *MusicHandler) loadMusicVocalCharacterIDs(ctx context.Context, region string, musicIDs []string) (map[string][]string, error) {
+	if handler == nil || handler.masterDataSync == nil {
+		return map[string][]string{}, nil
+	}
+
+	vocalRecords, err := handler.musicRecordsByMusicID(ctx, region, "musicvocals", musicIDs)
+	if err != nil {
+		return nil, fmt.Errorf("list music vocals: %w", err)
+	}
+
+	return aggregateMusicVocalCharacterIDs(vocalRecords), nil
+}
+
+func aggregateMusicVocalCharacterIDs(vocalRecords []map[string]any) map[string][]string {
+	seen := make(map[string]map[string]struct{}, len(vocalRecords))
+	ids := make(map[string][]string, len(vocalRecords))
+	for _, vocal := range vocalRecords {
+		musicID := shared.NormalizeAnyID(vocal["musicId"])
+		if musicID == "" {
+			continue
+		}
+		for _, field := range []string{"characters", "overrideCharas"} {
+			for _, character := range musicVocalCharacterMaps(vocal[field]) {
+				if musicVocalCharacterEntity(character) != "gamecharacters" {
+					continue
+				}
+				characterID := shared.NormalizeAnyID(character["characterId"])
+				if characterID == "" {
+					continue
+				}
+				if seen[musicID] == nil {
+					seen[musicID] = map[string]struct{}{}
+				}
+				if _, exists := seen[musicID][characterID]; exists {
+					continue
+				}
+				seen[musicID][characterID] = struct{}{}
+				ids[musicID] = append(ids[musicID], characterID)
+			}
+		}
+	}
+	for musicID := range ids {
+		slices.SortFunc(ids[musicID], compareNumericIDs)
+	}
+	return ids
+}
+
+func compareNumericIDs(left, right string) int {
+	leftNumber, leftErr := strconv.Atoi(left)
+	rightNumber, rightErr := strconv.Atoi(right)
+	if leftErr == nil && rightErr == nil {
+		return leftNumber - rightNumber
+	}
+	return strings.Compare(left, right)
 }
 
 func (handler *MusicHandler) loadMusicCategoryRecords(ctx context.Context, region string, musicIDs []string) (map[string][]string, error) {

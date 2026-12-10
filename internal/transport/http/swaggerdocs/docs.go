@@ -9327,7 +9327,8 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "availableRegions",
-                "regionLimited"
+                "regionLimited",
+                "vocalCharacterIds"
             ],
             "properties": {
                 "arranger": {},
@@ -9380,7 +9381,14 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
-                "title": {}
+                "title": {},
+                "vocalCharacterIds": {
+                    "description": "Distinct game character IDs singing any vocal of this music, sorted numerically.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
             }
         },
         "shared.MusicListResponse": {
