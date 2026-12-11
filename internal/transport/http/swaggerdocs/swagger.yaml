@@ -1868,9 +1868,16 @@ definitions:
           type: string
         type: array
       title: {}
+      vocalCharacterIds:
+        description: Distinct game character IDs singing any vocal of this music,
+          sorted numerically.
+        items:
+          type: string
+        type: array
     required:
     - availableRegions
     - regionLimited
+    - vocalCharacterIds
     type: object
   shared.MusicListResponse:
     properties:

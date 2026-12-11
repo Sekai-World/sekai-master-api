@@ -701,6 +701,8 @@ type MusicListItemResponse struct {
 	Difficulties       []MusicDifficultyResponse `json:"difficulties,omitempty"`
 	Tags               []string                  `json:"tags,omitempty"`
 	Categories         []string                  `json:"categories,omitempty"`
+	// Distinct game character IDs singing any vocal of this music, sorted numerically.
+	VocalCharacterIDs []string `json:"vocalCharacterIds" binding:"required"`
 	// Successfully synced regions whose master data holds this music ID.
 	AvailableRegions []string `json:"availableRegions" binding:"required"`
 	// True when JP is successfully synced and holds musics but has no record
