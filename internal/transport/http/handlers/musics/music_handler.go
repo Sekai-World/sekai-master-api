@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"sekai-master-api/internal/domain/masterdata"
+	"sekai-master-api/internal/transport/http/cachehint"
 	"sekai-master-api/internal/transport/http/handlers/shared"
 	"sekai-master-api/internal/transport/http/response"
 	"sekai-master-api/internal/usecase"
@@ -310,7 +311,7 @@ func (handler *MusicHandler) List(c *gin.Context) {
 			shared.SortResponseItems(records, sortOptions.Field, sortOptions.Descending)
 		}
 		pagedRecords, pagination := shared.PaginateItems(records, page, pageSize)
-		items, err := handler.buildMusicList(c.Request.Context(), region, syncedRegions, availability, pagedRecords)
+		items, err := handler.buildMusicList(c.Request.Context(), region, syncedRegions, availability, pagedRecords, includeSpoilers)
 		if err != nil {
 			response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to enrich musics")
 			return
@@ -334,7 +335,7 @@ func (handler *MusicHandler) List(c *gin.Context) {
 	}
 	hasNext := page < totalPages
 
-	items, err := handler.buildMusicList(c.Request.Context(), region, syncedRegions, nil, records)
+	items, err := handler.buildMusicList(c.Request.Context(), region, syncedRegions, nil, records, includeSpoilers)
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to enrich musics")
 		return
@@ -837,7 +838,7 @@ func musicValueContains(value any, query string) bool {
 // buildMusicList enriches a page of musics. availability, when the caller
 // already read it for these musics, is reused; otherwise it is read for the
 // page.
-func (handler *MusicHandler) buildMusicList(ctx context.Context, region string, syncedRegions []string, availability *musicRegionAvailability, records []map[string]any) ([]map[string]any, error) {
+func (handler *MusicHandler) buildMusicList(ctx context.Context, region string, syncedRegions []string, availability *musicRegionAvailability, records []map[string]any, includeSpoilers bool) ([]map[string]any, error) {
 	musicIDs := make([]string, 0, len(records))
 	for _, record := range records {
 		if musicID := shared.NormalizeAnyID(record["id"]); musicID != "" {
@@ -863,7 +864,7 @@ func (handler *MusicHandler) buildMusicList(ctx context.Context, region string, 
 	if err != nil {
 		return nil, err
 	}
-	vocalCharacterIDs, err := handler.loadMusicVocalCharacterIDs(ctx, region, musicIDs)
+	vocalCharacterIDs, err := handler.loadMusicVocalCharacterIDs(ctx, region, musicIDs, includeSpoilers)
 	if err != nil {
 		return nil, err
 	}
@@ -1051,8 +1052,9 @@ func (handler *MusicHandler) loadMusicTagRecords(ctx context.Context, region str
 
 // loadMusicVocalCharacterIDs returns, per music ID, the distinct game
 // character IDs that sing any of its vocals (characters and overrideCharas),
-// sorted numerically. Outside characters are left out.
-func (handler *MusicHandler) loadMusicVocalCharacterIDs(ctx context.Context, region string, musicIDs []string) (map[string][]string, error) {
+// sorted numerically. Outside characters are left out, and so are vocals that
+// are not published yet unless includeSpoilers.
+func (handler *MusicHandler) loadMusicVocalCharacterIDs(ctx context.Context, region string, musicIDs []string, includeSpoilers bool) (map[string][]string, error) {
 	if handler == nil || handler.masterDataSync == nil {
 		return map[string][]string{}, nil
 	}
@@ -1061,8 +1063,35 @@ func (handler *MusicHandler) loadMusicVocalCharacterIDs(ctx context.Context, reg
 	if err != nil {
 		return nil, fmt.Errorf("list music vocals: %w", err)
 	}
+	if !includeSpoilers {
+		vocalRecords = filterPublishedMusicVocals(ctx, vocalRecords, time.Now().UTC())
+	}
 
 	return aggregateMusicVocalCharacterIDs(vocalRecords), nil
+}
+
+// filterPublishedMusicVocals drops vocals whose archivePublishedAt is still
+// ahead, and tells the response cache when the first of them is published,
+// since the answer changes then. A new vocal of an already published music,
+// such as an Another Vocal, is synced days before its archivePublishedAt.
+func filterPublishedMusicVocals(ctx context.Context, vocals []map[string]any, now time.Time) []map[string]any {
+	nowMillis := now.UnixMilli()
+	firstReveal := int64(0)
+	published := make([]map[string]any, 0, len(vocals))
+	for _, vocal := range vocals {
+		publishedAt, ok := shared.ParseTimestampMillis(vocal["archivePublishedAt"])
+		if ok && publishedAt > nowMillis {
+			if firstReveal == 0 || publishedAt < firstReveal {
+				firstReveal = publishedAt
+			}
+			continue
+		}
+		published = append(published, vocal)
+	}
+	if firstReveal > 0 {
+		cachehint.ValidUntil(ctx, time.UnixMilli(firstReveal))
+	}
+	return published
 }
 
 func aggregateMusicVocalCharacterIDs(vocalRecords []map[string]any) map[string][]string {
@@ -1737,11 +1766,12 @@ func attachLiveStage(ctx context.Context, lookup shared.RecordLookup, region str
 
 // VocalsByID godoc
 // @Summary Get music vocals by music id
-// @Description Returns all vocal variants for a specific music
+// @Description Returns the vocal variants for a specific music. Vocals whose archivePublishedAt is in the future are hidden unless spoiler=true.
 // @Tags musics
 // @Produce json
 // @Param region path string true "Region"
 // @Param id path string true "Music ID"
+// @Param spoiler query bool false "Include vocals that are not published yet"
 // @Success 200 {object} shared.MusicVocalsResponse
 // @Failure 400 {object} shared.ErrorResponse
 // @Failure 404 {object} shared.ErrorResponse
@@ -1760,6 +1790,10 @@ func (handler *MusicHandler) VocalsByID(c *gin.Context) {
 		response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "region and id are required")
 		return
 	}
+	includeSpoilers, ok := shared.ParseSpoilerOption(c)
+	if !ok {
+		return
+	}
 	if !shared.EnsureRegionReadyForEntityRecords(c, handler.masterDataSync, region, "musics") {
 		return
 	}
@@ -1772,7 +1806,7 @@ func (handler *MusicHandler) VocalsByID(c *gin.Context) {
 		return
 	}
 
-	vocals, err := handler.buildMusicVocalsByMusicID(c.Request.Context(), region, id)
+	vocals, err := handler.buildMusicVocalsByMusicID(c.Request.Context(), region, id, includeSpoilers)
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to query music vocals")
 		return
@@ -1783,11 +1817,12 @@ func (handler *MusicHandler) VocalsByID(c *gin.Context) {
 
 // DetailByID godoc
 // @Summary Get music detail composite by id
-// @Description Returns music base info, difficulties, vocals, tags, playable music videos, and original video links in a single response
+// @Description Returns music base info, difficulties, vocals, tags, playable music videos, and original video links in a single response. Vocals whose archivePublishedAt is in the future are hidden unless spoiler=true.
 // @Tags musics
 // @Produce json
 // @Param region path string true "Region"
 // @Param id path string true "Music ID"
+// @Param spoiler query bool false "Include vocals that are not published yet"
 // @Success 200 {object} shared.MusicDetailResponse
 // @Failure 400 {object} shared.ErrorResponse
 // @Failure 404 {object} shared.ErrorResponse
@@ -1804,6 +1839,10 @@ func (handler *MusicHandler) DetailByID(c *gin.Context) {
 	id := strings.TrimSpace(c.Param("id"))
 	if region == "" || id == "" {
 		response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "region and id are required")
+		return
+	}
+	includeSpoilers, ok := shared.ParseSpoilerOption(c)
+	if !ok {
 		return
 	}
 	if !shared.EnsureRegionReadyForEntityRecords(c, handler.masterDataSync, region, "musics") {
@@ -1847,7 +1886,7 @@ func (handler *MusicHandler) DetailByID(c *gin.Context) {
 		return
 	}
 
-	vocals, err := handler.buildMusicVocalsByMusicID(ctx, region, id)
+	vocals, err := handler.buildMusicVocalsByMusicID(ctx, region, id, includeSpoilers)
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to query music vocals")
 		return
@@ -1939,7 +1978,7 @@ func normalizeMusicOriginalID(value any) (string, bool) {
 	return id, id != ""
 }
 
-func (handler *MusicHandler) buildMusicVocalsByMusicID(ctx context.Context, region string, musicID string) ([]map[string]any, error) {
+func (handler *MusicHandler) buildMusicVocalsByMusicID(ctx context.Context, region string, musicID string, includeSpoilers bool) ([]map[string]any, error) {
 	if handler == nil || handler.masterDataSync == nil {
 		return nil, nil
 	}
@@ -1947,6 +1986,9 @@ func (handler *MusicHandler) buildMusicVocalsByMusicID(ctx context.Context, regi
 	records, err := handler.musicRecordsByMusicID(ctx, region, "musicvocals", []string{musicID})
 	if err != nil {
 		return nil, fmt.Errorf("list musicvocals: %w", err)
+	}
+	if !includeSpoilers {
+		records = filterPublishedMusicVocals(ctx, records, time.Now().UTC())
 	}
 
 	targetMusicID := shared.NormalizeAnyID(musicID)
