@@ -105,6 +105,15 @@ reuse that read. Because these answers depend on JP's sync status, not only on
 the requested region's data, both routes must stay out of the response cache
 allowlist (`TestCachedRoutesExcludeMusicRegionAvailability`).
 
+Music list items always carry `vocalCharacterIds`: the distinct
+`game_character` IDs from the `characters` and `overrideCharas` of every
+`musicVocals` record of the music, as strings sorted numerically. An entry
+without `characterType` counts as `game_character`; outside characters, and
+entries whose `characterType` is null, non-string or unknown, are left out,
+because their IDs belong to other namespaces. A music without vocals carries
+`[]`, as do `difficulties` and `tags` when it has none. The vocals are read in
+one indexed store read per page.
+
 Generic master-data lookup lists and the `boosts`, `comics`, `costume2ds`, `mysekaiPhotoDecorations`, MySekai fixture, material, music record, and shop, `honors`, and `bondsHonors` lists accept a positive `page` and a `page_size` from 1 to 100 (default 20). Requests with `page_size` greater than 100 return `400 INVALID_REQUEST`.
 
 Comics are the `tips` records that carry an `assetbundleName`; text tips are left out of the list, and their IDs return `404 COMIC_NOT_FOUND`. Lists read the `tips` projection and are sorted by `id`. Responses expose only `id`, `title`, `assetbundleName`, and, when present, `fromUserRank` and `toUserRank`.

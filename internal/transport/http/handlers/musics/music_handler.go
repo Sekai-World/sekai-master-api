@@ -1,6 +1,7 @@
 package musics
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -877,18 +878,11 @@ func (handler *MusicHandler) buildMusicList(ctx context.Context, region string, 
 		if err != nil {
 			return nil, err
 		}
-		item["difficulties"] = difficulties[musicID]
-		if item["difficulties"] == nil {
-			item["difficulties"] = []map[string]any{}
-		}
-		item["tags"] = tags[musicID]
-		if item["tags"] == nil {
-			item["tags"] = []string{}
-		}
-		item["vocalCharacterIds"] = vocalCharacterIDs[musicID]
-		if item["vocalCharacterIds"] == nil {
-			item["vocalCharacterIds"] = []string{}
-		}
+		// A missing map entry is a typed nil slice, which an `any` comparison
+		// with nil does not catch; nonNilSlice keeps these fields `[]` in JSON.
+		item["difficulties"] = nonNilSlice(difficulties[musicID])
+		item["tags"] = nonNilSlice(tags[musicID])
+		item["vocalCharacterIds"] = nonNilSlice(vocalCharacterIDs[musicID])
 		recordID := masterdata.RecordID(record)
 		item["availableRegions"] = availability.regions(recordID)
 		item["regionLimited"] = availability.regionLimited(recordID)
@@ -1105,13 +1099,28 @@ func aggregateMusicVocalCharacterIDs(vocalRecords []map[string]any) map[string][
 	return ids
 }
 
+func nonNilSlice[T any](values []T) []T {
+	if values == nil {
+		return []T{}
+	}
+	return values
+}
+
+// compareNumericIDs orders numeric IDs by value before non-numeric IDs, which
+// sort as strings, so the order stays total when the two kinds are mixed.
 func compareNumericIDs(left, right string) int {
 	leftNumber, leftErr := strconv.Atoi(left)
 	rightNumber, rightErr := strconv.Atoi(right)
-	if leftErr == nil && rightErr == nil {
-		return leftNumber - rightNumber
+	switch {
+	case leftErr == nil && rightErr == nil:
+		return cmp.Compare(leftNumber, rightNumber)
+	case leftErr == nil:
+		return -1
+	case rightErr == nil:
+		return 1
+	default:
+		return strings.Compare(left, right)
 	}
-	return strings.Compare(left, right)
 }
 
 func (handler *MusicHandler) loadMusicCategoryRecords(ctx context.Context, region string, musicIDs []string) (map[string][]string, error) {
