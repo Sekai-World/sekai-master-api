@@ -52,11 +52,11 @@ Swagger UI is available only in `development` and `test`:
 - `GET /api/v1/cards/:region/:id`
 - `GET /api/v1/cards/:region/:id/params`
 - `GET /api/v1/cards/:region/:id/episodes`
-- `GET /api/v1/musics/:region/list?page=1&page_size=20&regionLimited=true|false`
+- `GET /api/v1/musics/:region/list?page=1&page_size=20&spoiler=true&regionLimited=true|false`
 - `GET /api/v1/musics/regions/:id/availability`
 - `GET /api/v1/musics/:region/:id/difficulties`
-- `GET /api/v1/musics/:region/:id/vocals`
-- `GET /api/v1/musics/:region/:id/detail`
+- `GET /api/v1/musics/:region/:id/vocals?spoiler=true`
+- `GET /api/v1/musics/:region/:id/detail?spoiler=true`
 - `GET /api/v1/musics/:region/:id`
 - `GET /api/v1/gachas/:region/list?page=1&page_size=20&ongoing=true&sort_by=id|startAt&sort_order=asc|desc`
 - `GET /api/v1/events/:region/current`
@@ -104,6 +104,25 @@ with the filter, once for every music the filter sees, and the page's items
 reuse that read. Because these answers depend on JP's sync status, not only on
 the requested region's data, both routes must stay out of the response cache
 allowlist (`TestCachedRoutesExcludeMusicRegionAvailability`).
+
+Music list items always carry `vocalCharacterIds`: the distinct
+`game_character` IDs from the `characters` and `overrideCharas` of every
+`musicVocals` record of the music, as strings sorted numerically. An entry
+without `characterType` counts as `game_character`; outside characters, and
+entries whose `characterType` is null, non-string or unknown, are left out,
+because their IDs belong to other namespaces. A music without vocals carries
+`[]`, as do `difficulties` and `tags` when it has none. The vocals are read in
+one indexed store read per page.
+
+Music vocals that are not published yet are spoilers. A new vocal of an
+already published music, such as an Another Vocal, is synced days before its
+`archivePublishedAt`. Unless `spoiler=true`, the list's `vocalCharacterIds`,
+the vocals endpoint's `items`, and detail `vocals` leave out every vocal whose
+`archivePublishedAt` is in the future; a vocal without the field counts as
+published. The vocals and detail endpoints accept `spoiler` for this alone:
+they still return a music that is not published yet. Each of these reads
+reports the first hidden vocal's `archivePublishedAt` through
+`cachehint.ValidUntil`, since the answer changes then.
 
 Generic master-data lookup lists and the `boosts`, `comics`, `costume2ds`, `mysekaiPhotoDecorations`, MySekai fixture, material, music record, and shop, `honors`, and `bondsHonors` lists accept a positive `page` and a `page_size` from 1 to 100 (default 20). Requests with `page_size` greater than 100 return `400 INVALID_REQUEST`.
 

@@ -6246,7 +6246,8 @@ paths:
   /musics/{region}/{id}/detail:
     get:
       description: Returns music base info, difficulties, vocals, tags, playable music
-        videos, and original video links in a single response
+        videos, and original video links in a single response. Vocals whose archivePublishedAt
+        is in the future are hidden unless spoiler=true.
       parameters:
       - description: Region
         in: path
@@ -6258,6 +6259,10 @@ paths:
         name: id
         required: true
         type: string
+      - description: Include vocals that are not published yet
+        in: query
+        name: spoiler
+        type: boolean
       produces:
       - application/json
       responses:
@@ -6325,7 +6330,8 @@ paths:
       - musics
   /musics/{region}/{id}/vocals:
     get:
-      description: Returns all vocal variants for a specific music
+      description: Returns the vocal variants for a specific music. Vocals whose archivePublishedAt
+        is in the future are hidden unless spoiler=true.
       parameters:
       - description: Region
         in: path
@@ -6337,6 +6343,10 @@ paths:
         name: id
         required: true
         type: string
+      - description: Include vocals that are not published yet
+        in: query
+        name: spoiler
+        type: boolean
       produces:
       - application/json
       responses:

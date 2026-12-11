@@ -4610,7 +4610,7 @@ const docTemplate = `{
         },
         "/musics/{region}/{id}/detail": {
             "get": {
-                "description": "Returns music base info, difficulties, vocals, tags, playable music videos, and original video links in a single response",
+                "description": "Returns music base info, difficulties, vocals, tags, playable music videos, and original video links in a single response. Vocals whose archivePublishedAt is in the future are hidden unless spoiler=true.",
                 "produces": [
                     "application/json"
                 ],
@@ -4632,6 +4632,12 @@ const docTemplate = `{
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Include vocals that are not published yet",
+                        "name": "spoiler",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -4729,7 +4735,7 @@ const docTemplate = `{
         },
         "/musics/{region}/{id}/vocals": {
             "get": {
-                "description": "Returns all vocal variants for a specific music",
+                "description": "Returns the vocal variants for a specific music. Vocals whose archivePublishedAt is in the future are hidden unless spoiler=true.",
                 "produces": [
                     "application/json"
                 ],
@@ -4751,6 +4757,12 @@ const docTemplate = `{
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Include vocals that are not published yet",
+                        "name": "spoiler",
+                        "in": "query"
                     }
                 ],
                 "responses": {
