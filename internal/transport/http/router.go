@@ -43,6 +43,8 @@ func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, 
 		return nil, nil, err
 	}
 
+	// First, so the reported time covers every other handler.
+	router.Use(middleware.ResponseTime())
 	router.Use(middleware.RequestID())
 	if cfg.OTELEnabled && cfg.OTELTracingEnabled {
 		router.Use(otelgin.Middleware(cfg.OTELServiceName, otelgin.WithFilter(func(request *http.Request) bool {
