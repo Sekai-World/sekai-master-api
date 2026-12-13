@@ -24,7 +24,9 @@ import (
 // HeaderName tells clients how the cache answered: hit, miss, or bypass.
 const HeaderName = "X-Cache"
 
-const keyPrefix = "sekai-master-api:cache:v1:"
+// keyPrefix is versioned with the entry encoding (entryVersion), so a build
+// never reads another encoding's entries.
+const keyPrefix = "sekai-master-api:cache:v2:"
 
 // minTTL is the shortest lifetime worth storing; a response that changes
 // sooner is served uncached.
@@ -160,6 +162,7 @@ func (cache *Cache) fill(c *gin.Context, route, key string) *entry {
 
 	ttl := cache.options.TTL
 	if until, ok := hint.Until(); ok {
+		value.validUntil = until
 		if remaining := until.Sub(cache.options.Now()); remaining < ttl {
 			ttl = remaining
 		}
@@ -220,7 +223,11 @@ func normalizedQuery(values url.Values) string {
 	return strings.Join(parts, "&")
 }
 
+// writeEntry answers with a stored or shared response. The handler does not
+// run, so the entry reports the validity the handler reported, for the layers
+// around the cache (the edge cache headers).
 func writeEntry(c *gin.Context, value entry, result string) {
+	cachehint.ValidUntil(c.Request.Context(), value.validUntil)
 	c.Header(HeaderName, result)
 	c.Data(value.status, value.contentType, value.body)
 	c.Abort()

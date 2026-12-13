@@ -1,8 +1,11 @@
 package http
 
 import (
+	"strings"
+
 	"github.com/gin-gonic/gin"
 
+	"sekai-master-api/internal/transport/http/edgecache"
 	cardhandlers "sekai-master-api/internal/transport/http/handlers/cards"
 	eventhandlers "sekai-master-api/internal/transport/http/handlers/events"
 	gachahandlers "sekai-master-api/internal/transport/http/handlers/gachas"
@@ -43,6 +46,157 @@ var cachedRoutes = []string{
 	"/api/v1/mysekaiMusicRecords/:region/filters",
 	"/api/v1/mysekaiShops/:region/list",
 	"/api/v1/stamps/:region/list",
+}
+
+// edgeCacheRoutes classifies every public GET route for the edge cache
+// headers (docs/api.md, "Caching Headers").
+// TestEdgeCacheRoutesClassifyEveryPublicGETRoute fails for a public GET route
+// that is missing here, and for an entry that is not a registered route.
+//
+// Live: answers that follow schedules (events, gachas, virtual lives, news,
+// versions) and answers that read other regions. Catalogue: everything that
+// changes only with this region's sync. Time-dependent answers in either tier
+// are also bounded by cachehint.ValidUntil.
+//
+// AcrossRegions marks the answers that read other regions' data or sync
+// state, so they are also tagged region-all (docs/api.md, "Caching
+// Headers"): every availability route and /versions (all regions), the music
+// list (availableRegions, and JP decides regionLimited), the event detail
+// (availableRegions on the event and its musics, and reward boxes that fall
+// back to JP), event musics (availableRegions), and event rewards (reward
+// boxes that fall back to JP).
+var edgeCacheRoutes = edgeCacheRouteTable([]edgeCacheRouteGroup{
+	// Never: /health reports this pod's database and startup state;
+	// /build-info identifies the serving build, so a rollout must show at once.
+	{edgecache.Never, `
+		/health
+		/build-info
+	`},
+	// Live, reading other regions (see AcrossRegions above).
+	{edgecache.Live.AcrossRegions(), `
+		/versions
+		/unitProfiles/regions/:unit/availability
+		/gameCharacterUnits/regions/:id/availability
+		/gameCharacters/regions/:id/availability
+		/cards/regions/:id/availability
+		/musics/regions/:id/availability
+		/musics/:region/list
+		/events/regions/:id/availability
+		/events/:region/:id/detail
+		/events/:region/:id/musics
+		/events/:region/:id/rewards
+		/gachas/regions/:id/availability
+		/virtualLives/regions/:id/availability
+	`},
+	// Live: answers that follow schedules.
+	{edgecache.Live, `
+		/versions/:region
+		/events/:region/current
+		/events/:region/list
+		/events/:region/:id
+		/events/:region/:id/break-times
+		/events/:region/:id/bonuses
+		/events/:region/:id/honor-bonuses
+		/events/:region/:id/cards
+		/game-news/:region/list
+		/gachas/:region/list
+		/gachas/:region/:id/rate-choice-wishes
+		/gachas/:region/:id
+		/virtualLives/:region/list
+		/virtualLives/:region/:id/items
+		/virtualLives/:region/:id/schedules
+		/virtualLives/:region/:id/setlists
+		/virtualLives/:region/:id
+	`},
+	// Catalogue: changes only with this region's sync.
+	{edgecache.Catalogue, `
+		/unitProfiles/:region/list
+		/unitProfiles/:region/:unit/members
+		/unitProfiles/:region/:unit
+		/gameCharacterUnits/:region/list
+		/gameCharacterUnits/:region/:id
+		/gameCharacters/:region/list
+		/gameCharacters/:region/:id/profile
+		/gameCharacters/:region/:id
+		/worldBlooms/:region/list
+		/character2ds/:region/batch
+		/character3ds/:region/batch
+		/unitStories/:region/list
+		/eventStories/:region/list
+		/characterProfiles/:region/list
+		/cardEpisodes/:region/list
+		/actionSets/:region/list
+		/specialStories/:region/list
+		/character2ds/:region/list
+		/mobCharacters/:region/list
+		/subGameCharacters/:region/list
+		/unitStoryEpisodeGroups/:region/list
+		/areas/:region/list
+		/missions/:region/list
+		/missions/:region/:family/:id
+		/missions/:region/:family/
+		/characterMissionV2ParameterGroups/:region/:id/levels
+		/characterRanks/:region/list
+		/comics/:region/list
+		/comics/:region/:id
+		/mysekaiPhotoDecorations/:region/list
+		/mysekaiPhotoDecorations/:region/:id
+		/mysekaiFixtures/:region/list
+		/mysekaiFixtures/:region/filters
+		/mysekaiFixtures/:region/:id
+		/mysekaiMaterials/:region/list
+		/mysekaiMaterials/:region/:id
+		/mysekaiMusicRecords/:region/list
+		/mysekaiMusicRecords/:region/filters
+		/mysekaiShops/:region/list
+		/stamps/:region/list
+		/honors/:region/list
+		/honors/:region/:id
+		/honorGroups/:region/list
+		/bondsHonors/:region/list
+		/bondsHonors/:region/:id
+		/boosts/:region/list
+		/costume2ds/:region/list
+		/costume3ds/:region/list
+		/costume3ds/:region/:id
+		/costume3dOutfits/:region/list
+		/costume3dOutfits/:region/:id
+		/cards/:region/batch
+		/cards/:region/list
+		/cards/:region/:id
+		/cards/:region/:id/params
+		/cards/:region/:id/episodes
+		/cards/:region/:id/events
+		/cards/:region/:id/gachas
+		/cards/:region/:id/detail
+		/musics/:region/:id/difficulties
+		/musics/:region/:id/vocals
+		/musics/:region/:id/detail
+		/musics/:region/:id
+	`},
+})
+
+// edgeCacheRouteGroup is one policy and its route patterns under /api/v1,
+// one per line.
+type edgeCacheRouteGroup struct {
+	policy edgecache.Policy
+	routes string
+}
+
+// edgeCacheRouteTable flattens groups into the route table. A route listed
+// twice is a programming error.
+func edgeCacheRouteTable(groups []edgeCacheRouteGroup) map[string]edgecache.Policy {
+	table := map[string]edgecache.Policy{}
+	for _, group := range groups {
+		for _, route := range strings.Fields(group.routes) {
+			route = "/api/v1" + route
+			if _, duplicate := table[route]; duplicate {
+				panic("edgeCacheRoutes lists " + route + " twice")
+			}
+			table[route] = group.policy
+		}
+	}
+	return table
 }
 
 func registerPublicRoutes(

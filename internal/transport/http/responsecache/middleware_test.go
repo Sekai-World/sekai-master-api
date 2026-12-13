@@ -79,8 +79,8 @@ var testNow = time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
 
 // newTestRouter serves /api/v1/things/:region/list through the cache, and an
 // uncached /api/v1/other/:region route. The handler's behavior comes from
-// respond.
-func newTestRouter(t *testing.T, store Store, revisions RevisionSource, respond func(c *gin.Context)) (*gin.Engine, *atomic.Int64) {
+// respond; outer runs around the cache.
+func newTestRouter(t *testing.T, store Store, revisions RevisionSource, respond func(c *gin.Context), outer ...gin.HandlerFunc) (*gin.Engine, *atomic.Int64) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	cache, err := New(Options{
@@ -98,6 +98,7 @@ func newTestRouter(t *testing.T, store Store, revisions RevisionSource, respond 
 	calls := &atomic.Int64{}
 	router := gin.New()
 	v1 := router.Group("/api/v1")
+	v1.Use(outer...)
 	v1.Use(cache.Middleware())
 	handler := func(c *gin.Context) {
 		calls.Add(1)
@@ -257,6 +258,38 @@ func TestCacheSkipsResponsesAboutToChange(t *testing.T) {
 	}
 }
 
+// The handler does not run on a hit, so the hit reports the stored validity
+// into a hint installed around the cache (the edge cache headers).
+func TestCacheReportsValidityToOuterHint(t *testing.T) {
+	validUntil := testNow.Add(10 * time.Minute)
+	var reported []time.Time
+	outer := func(c *gin.Context) {
+		ctx, hint := cachehint.WithHint(c.Request.Context())
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+		until, _ := hint.Until()
+		reported = append(reported, until)
+	}
+	router, _ := newTestRouter(t, newMemoryStore(), &fakeRevisions{revision: "c1@t1", ok: true}, func(c *gin.Context) {
+		cachehint.ValidUntil(c.Request.Context(), validUntil)
+		okJSON(c)
+	}, outer)
+
+	miss := get(router, "/api/v1/things/jp/list")
+	hit := get(router, "/api/v1/things/jp/list")
+	if miss.Header().Get(HeaderName) != "miss" || hit.Header().Get(HeaderName) != "hit" {
+		t.Fatalf("X-Cache = %q then %q, want miss then hit", miss.Header().Get(HeaderName), hit.Header().Get(HeaderName))
+	}
+	if len(reported) != 2 {
+		t.Fatalf("outer hint read %d times, want 2", len(reported))
+	}
+	for index, until := range reported {
+		if !until.Equal(validUntil) {
+			t.Fatalf("request %d reported %s to the outer hint, want %s", index, until, validUntil)
+		}
+	}
+}
+
 func TestCacheLeavesOtherRoutesAlone(t *testing.T) {
 	store := newMemoryStore()
 	router, calls := newTestRouter(t, store, &fakeRevisions{revision: "c1@t1", ok: true}, okJSON)
@@ -312,11 +345,22 @@ func TestCacheRunsOneHandlerForConcurrentMisses(t *testing.T) {
 
 func TestEntryRoundTrip(t *testing.T) {
 	for _, body := range []string{"", `{"a":1}`, strings.Repeat(`{"large":true}`, 500)} {
-		value := entry{status: http.StatusOK, contentType: "application/json; charset=utf-8", body: []byte(body)}
-		decoded, err := decodeEntry(encodeEntry(value))
-		if err != nil || decoded.status != value.status || decoded.contentType != value.contentType || string(decoded.body) != body {
-			t.Fatalf("round trip of %d bytes: %+v, %v", len(body), decoded, err)
+		for _, validUntil := range []time.Time{{}, testNow.Add(90 * time.Second)} {
+			value := entry{status: http.StatusOK, contentType: "application/json; charset=utf-8", body: []byte(body), validUntil: validUntil}
+			decoded, err := decodeEntry(encodeEntry(value))
+			if err != nil || decoded.status != value.status || decoded.contentType != value.contentType || string(decoded.body) != body || !decoded.validUntil.Equal(validUntil) {
+				t.Fatalf("round trip of %d bytes until %s: %+v, %v", len(body), validUntil, decoded, err)
+			}
 		}
+	}
+	// A version 1 entry (no validUntil) must not be served: its edge
+	// lifetime would ignore the reported validity.
+	// The buffer is a well-formed version 2 entry relabelled as version 1, so
+	// only the version check can reject it.
+	versionOne := encodeEntry(entry{status: http.StatusOK, contentType: "application/json", body: []byte(`{"a":1}`)})
+	versionOne[0] = 1
+	if _, err := decodeEntry(versionOne); err == nil {
+		t.Fatal("expected a version 1 entry to be rejected")
 	}
 	if len(encodeEntry(entry{status: 200, body: []byte(strings.Repeat("a", 4096))})) >= 4096 {
 		t.Fatal("expected a large body to be compressed")

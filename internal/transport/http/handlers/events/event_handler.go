@@ -180,11 +180,14 @@ func (handler *EventHandler) Current(c *gin.Context) {
 		return
 	}
 
-	record, found, err := handler.masterDataSync.CurrentEvent(c.Request.Context(), region, time.Now().UTC())
+	// The answer, an event or none, changes when the current event closes or
+	// the next one starts; report that moment to the caches.
+	record, found, until, err := handler.masterDataSync.CurrentEventUntil(c.Request.Context(), region, time.Now().UTC())
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to query current event")
 		return
 	}
+	cachehint.ValidUntil(c.Request.Context(), until)
 	if !found {
 		response.Error(c, http.StatusNotFound, "EVENT_NOT_FOUND", "current event not found")
 		return

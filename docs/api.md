@@ -179,6 +179,78 @@ Gacha list requests support the optional `ongoing` boolean. When `ongoing=true`,
 
 Event honor bonuses are returned as a typed `items` envelope filtered to the requested event and sorted by ascending `id`. Each item exposes only `id`, `eventId`, `honorId`, `leaderGameCharacterId`, and `bonusRate`, with same-region lightweight `honor`, `honor.group`, and `leaderGameCharacterUnit` associations when present. This endpoint accepts no query parameters.
 
+## Caching Headers
+
+With `EDGE_CACHE_ENABLED=true` (default `false`), responses carry headers that
+let Cloudflare and browsers cache successful public `GET` answers. With it
+off, none of the headers below are sent. Response bodies are the same either
+way.
+
+Cloudflare does not cache JSON by default: the host needs a Cache Rule that
+makes these routes eligible for cache and respects the origin's cache headers.
+Every answer the rule may match carries explicit headers, so nothing falls back
+to Cloudflare's default TTLs.
+
+Every public `GET` route is classified in `edgeCacheRoutes`
+(`internal/transport/http/public_routes.go`);
+`TestEdgeCacheRoutesClassifyEveryPublicGETRoute` fails for a route that is not.
+
+| Tier | Routes | Edge `max-age` | Edge `stale-while-revalidate` |
+|---|---|---|---|
+| live | `versions`, `events`, `gachas`, `virtualLives`, `game-news`, `musics/:region/list`, and every `*/regions/:id/availability` route | 60 s | 3600 s |
+| catalogue | every other data route | 300 s | 604800 s (7 days) |
+| never | `health` (this pod's state), `build-info` (the serving build) | — | — |
+
+A `200` answer of a live or catalogue route gets:
+
+- `Cache-Control: public, max-age=0`: browsers revalidate every time.
+- `Cloudflare-CDN-Cache-Control: max-age=<fresh>, stale-while-revalidate=<stale>`,
+  the tier's values bounded by the moment the handler reported through
+  `cachehint.ValidUntil` (a spoiler reveal, the current event's end or the
+  next event's start, a gacha or game-news item starting or ending):
+  `max-age` is at most the whole seconds left, and `max-age` plus
+  `stale-while-revalidate` never passes that moment. With less than one
+  second left the answer gets `Cache-Control: private, no-store` instead. The
+  seconds left are measured with the serving pod's clock. A response cache
+  hit carries the moment stored with the entry, so it is bounded the same way
+  although the handler does not run.
+- `ETag`: a weak tag over the content type and the body bytes. A matching
+  `If-None-Match` gets `304 Not Modified` with the same cache headers and no
+  body. The handler (or the response cache) still runs, so a time-dependent
+  answer is never kept alive by a tag; the 304 saves the bytes. Bodies over
+  4 MiB stream through without an `ETag`.
+- `Cache-Tag`: always `master-data`; `region-all` for region-less routes and
+  for cross-region routes; `region-<region>` for routes with a `:region`
+  parameter whose lower-cased value is a configured region (any other value
+  is never written into the header). Cloudflare strips the header before the
+  client; a later change purges by tag after a region sync, always including
+  `region-all`.
+
+Cross-region routes answer from other regions' data or sync state, and are
+marked `AcrossRegions` in the table: every availability route, `/versions`,
+`musics/:region/list` (`availableRegions`, and JP decides `regionLimited`),
+`events/:region/:id/detail` (`availableRegions` on the event and its musics,
+and reward boxes that fall back to JP), `events/:region/:id/musics`
+(`availableRegions`), and `events/:region/:id/rewards` (reward boxes that fall
+back to JP). They are in the live tier: after another region's sync they can
+lag by up to 60 s, plus one stale answer while the edge revalidates, until a
+purge of `region-all`.
+
+Every other answer gets `Cache-Control: private, no-store`: any status but
+`200` of a classified route, a region that is not ready, a never route, and
+every answer outside the classified `GET` routes (admin, internal, docs,
+probes, the startup gate's `503`, unmatched routes' `404`). A handler that sets
+its own `Cache-Control` (the admin UI and its event stream) keeps it; none of
+them is public.
+
+CORS, under the same switch: every answer of a classified `GET` route carries
+`Access-Control-Allow-Origin: *`, without credentials and without
+`Vary: Origin`. The wildcard, not the request's `Origin`, is sent because an
+edge-cached answer is served to every origin. Only simple cross-origin `GET`
+requests are supported: `OPTIONS` is not answered (it returns `404`), so a
+request that needs a preflight (custom headers, other methods) fails. No other
+route carries CORS headers.
+
 ## Admin Endpoints
 
 Bearer token from the configured OIDC provider is required.

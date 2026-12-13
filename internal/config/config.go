@@ -96,6 +96,7 @@ type Config struct {
 	CacheRedisTimeout             time.Duration
 	CacheTTL                      time.Duration
 	CacheMaxEntryBytes            int
+	EdgeCacheEnabled              bool
 	MasterDataAutoSync            bool
 	MasterDataRecoverInterrupted  bool
 	MasterDataPollIntervalSeconds int
@@ -173,6 +174,7 @@ func Load() Config {
 		CacheRedisTimeout:             time.Duration(getEnvInt("CACHE_REDIS_TIMEOUT_MS", 50)) * time.Millisecond,
 		CacheTTL:                      time.Duration(getEnvInt("CACHE_TTL_SECONDS", 21600)) * time.Second,
 		CacheMaxEntryBytes:            getEnvInt("CACHE_MAX_ENTRY_BYTES", 1<<20),
+		EdgeCacheEnabled:              getEnvBool("EDGE_CACHE_ENABLED", false),
 		MasterDataAutoSync:            getEnvBool("MASTER_DATA_AUTO_SYNC", true),
 		MasterDataRecoverInterrupted:  getEnvBool("MASTER_DATA_RECOVER_INTERRUPTED_SYNC", true),
 		MasterDataPollIntervalSeconds: masterDataPollIntervalSeconds(getEnvInt("MASTER_DATA_POLL_INTERVAL_SECONDS", defaultMasterDataPollIntervalSeconds)),

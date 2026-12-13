@@ -146,6 +146,15 @@ func TestLoadResponseCacheSettings(t *testing.T) {
 	}
 }
 
+func TestLoadEdgeCacheSetting(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "false": false, "true": true, "1": true} {
+		t.Setenv("EDGE_CACHE_ENABLED", value)
+		if got := Load().EdgeCacheEnabled; got != want {
+			t.Fatalf("EDGE_CACHE_ENABLED=%q: EdgeCacheEnabled = %v, want %v", value, got, want)
+		}
+	}
+}
+
 func TestValidateDatabaseDriverAcceptsOnlyPostgres(t *testing.T) {
 	for _, driver := range []string{"", "pgx", "PGX", " postgres ", "postgresql"} {
 		if err := (Config{DatabaseDriverName: driver}).ValidateDatabaseDriver(); err != nil {
