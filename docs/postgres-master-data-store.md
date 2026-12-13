@@ -487,7 +487,18 @@ A response cache in the public read routes of `serve` and `standalone`:
     Headers") bound a hit as they bound a handler run. That is safe, because an entry is written only for a `200` built
     under the same successful status.
   - A miss runs the handler and records its response. A `200` no larger than
-    `CACHE_MAX_ENTRY_BYTES` is stored.
+    `CACHE_MAX_ENTRY_BYTES` is stored, after the region's revision is read
+    again. That read is bounded by 50 ms, like the store's own timeout, and
+    delays the end of the answer, and the answer to requests waiting on the
+    same key, by at most that much. If the revision changed while the
+    handler ran (a sync started or finished) or is no longer `success`, the
+    answer is not stored and counts as `skip`; if it cannot be read, the
+    answer is not stored and counts as `error`.
+  - Handlers answer `200` only when every read succeeded; a read error is a
+    `500`, which is never stored (docs/api.md, "Store Read Errors"). A sync
+    aborts a region whose `running` status cannot be written, before writing
+    its data, so data is never rewritten under a revision that still reads
+    as `success`.
 - **Time.** Some public responses depend on the clock:
   - spoiler filtering: list endpoints without `spoiler=true` drop records
     whose `releaseAt`/`publishedAt`/`startAt` is in the future;
@@ -523,7 +534,8 @@ A response cache in the public read routes of `serve` and `standalone`:
   the removed `REDIS_*` settings stay removed.
 - **Observability.** The `X-Cache: hit|miss|bypass` header, and
   `sekai_http_cache_requests_total{route,result}` with `result` one of `hit`,
-  `miss`, `bypass` or `error`.
+  `miss`, `bypass`, `skip` (a miss not stored because the revision changed)
+  or `error`.
 
 ### Alternative
 

@@ -72,7 +72,13 @@ func (handler *EventHandler) ByID(c *gin.Context) {
 		return
 	}
 
-	response.JSON(c, http.StatusOK, handler.buildEventDetail(c.Request.Context(), region, record, handler.loadEventUnitLookup(c.Request.Context(), region, []map[string]any{record})))
+	detail, err := handler.buildEventDetailWithUnits(c.Request.Context(), region, record)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to query event")
+		return
+	}
+
+	response.JSON(c, http.StatusOK, detail)
 }
 
 // DetailByID godoc
@@ -319,34 +325,7 @@ func (handler *EventHandler) List(c *gin.Context) {
 	}
 
 	if !includeSpoilers || filterOptions.Enabled || sortOptions.Enabled {
-		records, err := handler.masterDataSync.ListAll(c.Request.Context(), region, "events")
-		if err != nil {
-			response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
-			return
-		}
-		// The unit filter needs every event's story; otherwise only the page's.
-		var lookup eventUnitLookup
-		if len(filterOptions.Units) > 0 {
-			lookup = handler.loadEventUnitLookup(c.Request.Context(), region, records)
-		}
-		records = handler.filterEvents(records, filterOptions, lookup)
-		if !includeSpoilers {
-			records = shared.FilterSpoilerItemsContext(c.Request.Context(), records, time.Now().UTC())
-		}
-		if sortOptions.Enabled {
-			if !shared.ValidateSortField(c, sortOptions.Field, records, sortableEventFields) {
-				return
-			}
-			shared.SortResponseItems(records, sortOptions.Field, sortOptions.Descending)
-		}
-		pagedRecords, pagination := shared.PaginateItems(records, page, pageSize)
-		if len(filterOptions.Units) == 0 {
-			lookup = handler.loadEventUnitLookup(c.Request.Context(), region, pagedRecords)
-		}
-		response.JSON(c, http.StatusOK, gin.H{
-			"items":      handler.buildEventList(c.Request.Context(), region, lookup, pagedRecords),
-			"pagination": pagination,
-		})
+		handler.listAllEvents(c, region, page, pageSize, filterOptions, sortOptions, includeSpoilers)
 		return
 	}
 
@@ -356,14 +335,18 @@ func (handler *EventHandler) List(c *gin.Context) {
 		return
 	}
 
-	lookup := handler.loadEventUnitLookup(c.Request.Context(), region, records)
+	items, err := handler.buildEventPage(c.Request.Context(), region, records, nil)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
+		return
+	}
 	totalPages := 0
 	if pageSize > 0 {
 		totalPages = (total + pageSize - 1) / pageSize
 	}
 
 	response.JSON(c, http.StatusOK, gin.H{
-		"items": handler.buildEventList(c.Request.Context(), region, lookup, records),
+		"items": items,
 		"pagination": gin.H{
 			"page":        page,
 			"page_size":   pageSize,
@@ -372,6 +355,60 @@ func (handler *EventHandler) List(c *gin.Context) {
 			"has_next":    page < totalPages,
 		},
 	})
+}
+
+// listAllEvents answers a list request that filters, sorts or hides spoilers,
+// which needs every event in memory.
+func (handler *EventHandler) listAllEvents(c *gin.Context, region string, page int, pageSize int, filterOptions eventFilterOptions, sortOptions shared.ListSortOptions, includeSpoilers bool) {
+	ctx := c.Request.Context()
+	records, err := handler.masterDataSync.ListAll(ctx, region, "events")
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
+		return
+	}
+	// The unit filter needs every event's story; otherwise only the page's.
+	var unitLookup eventUnitLookup
+	var pageLookup *eventUnitLookup
+	if len(filterOptions.Units) > 0 {
+		if unitLookup, err = handler.loadEventUnitLookup(ctx, region, records); err != nil {
+			response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
+			return
+		}
+		pageLookup = &unitLookup
+	}
+	records = handler.filterEvents(records, filterOptions, unitLookup)
+	if !includeSpoilers {
+		records = shared.FilterSpoilerItemsContext(ctx, records, time.Now().UTC())
+	}
+	if sortOptions.Enabled {
+		if !shared.ValidateSortField(c, sortOptions.Field, records, sortableEventFields) {
+			return
+		}
+		shared.SortResponseItems(records, sortOptions.Field, sortOptions.Descending)
+	}
+	pagedRecords, pagination := shared.PaginateItems(records, page, pageSize)
+	items, err := handler.buildEventPage(ctx, region, pagedRecords, pageLookup)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
+		return
+	}
+	response.JSON(c, http.StatusOK, gin.H{
+		"items":      items,
+		"pagination": pagination,
+	})
+}
+
+// buildEventPage builds the list items of records, reading their units
+// unless lookup already holds them.
+func (handler *EventHandler) buildEventPage(ctx context.Context, region string, records []map[string]any, lookup *eventUnitLookup) ([]map[string]any, error) {
+	if lookup == nil {
+		loaded, err := handler.loadEventUnitLookup(ctx, region, records)
+		if err != nil {
+			return nil, err
+		}
+		lookup = &loaded
+	}
+	return handler.buildEventList(ctx, region, *lookup, records)
 }
 
 // RewardsByID godoc
@@ -422,14 +459,23 @@ func (handler *EventHandler) RewardsByID(c *gin.Context) {
 		}
 	}
 
-	response.JSON(c, http.StatusOK, gin.H{"items": handler.enrichEventRewardRanges(c.Request.Context(), region, rewards, nil)})
+	items, err := handler.enrichEventRewardRanges(c.Request.Context(), region, rewards, nil)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to query event rewards")
+		return
+	}
+
+	response.JSON(c, http.StatusOK, gin.H{"items": items})
 }
 
 // enrichEventRewardRanges resolves the reward boxes of ranges. lookups holds
 // the boxes and detail records already read for them; nil reads them here.
-func (handler *EventHandler) enrichEventRewardRanges(ctx context.Context, region string, ranges []any, lookups *eventRewardLookups) []any {
+func (handler *EventHandler) enrichEventRewardRanges(ctx context.Context, region string, ranges []any, lookups *eventRewardLookups) ([]any, error) {
 	if lookups == nil {
-		lookups = handler.loadEventRewardLookups(ctx, region, ranges)
+		var err error
+		if lookups, err = handler.loadEventRewardLookups(ctx, region, ranges); err != nil {
+			return nil, err
+		}
 	}
 	items := make([]any, 0, len(ranges))
 	for _, item := range ranges {
@@ -441,21 +487,28 @@ func (handler *EventHandler) enrichEventRewardRanges(ctx context.Context, region
 
 		result := copyRecord(rangeRecord)
 		if rewards, ok := rangeRecord["eventRankingRewards"]; ok {
-			result["eventRankingRewards"] = handler.enrichEventRankingRewards(ctx, region, rewards, lookups)
+			enriched, err := handler.enrichEventRankingRewards(ctx, region, rewards, lookups)
+			if err != nil {
+				return nil, err
+			}
+			result["eventRankingRewards"] = enriched
 		}
 		items = append(items, result)
 	}
 
-	return items
+	return items, nil
 }
 
-func (handler *EventHandler) enrichEventRankingRewards(ctx context.Context, region string, rewards any, lookups *eventRewardLookups) []any {
+func (handler *EventHandler) enrichEventRankingRewards(ctx context.Context, region string, rewards any, lookups *eventRewardLookups) ([]any, error) {
 	items, ok := rewards.([]any)
 	if !ok {
 		items = []any{rewards}
 	}
 	if lookups == nil {
-		lookups = handler.loadEventRewardLookups(ctx, region, []any{map[string]any{"eventRankingRewards": items}})
+		var err error
+		if lookups, err = handler.loadEventRewardLookups(ctx, region, []any{map[string]any{"eventRankingRewards": items}}); err != nil {
+			return nil, err
+		}
 	}
 
 	result := make([]any, 0, len(items))
@@ -467,49 +520,51 @@ func (handler *EventHandler) enrichEventRankingRewards(ctx context.Context, regi
 		}
 
 		reward := copyRecord(rewardRecord)
-		if resourceBox := handler.resolveRewardResourceBox(ctx, region, rewardRecord, lookups); resourceBox != nil {
+		resourceBox, err := handler.resolveRewardResourceBox(ctx, region, rewardRecord, lookups)
+		if err != nil {
+			return nil, err
+		}
+		if resourceBox != nil {
 			reward["resourceBox"] = resourceBox
 		}
 		result = append(result, reward)
 	}
 
-	return result
+	return result, nil
 }
 
 // resolveRewardResourceBox resolves one reward's box. lookups holds the boxes
 // and detail records already read for the request; nil reads them for reward.
-func (handler *EventHandler) resolveRewardResourceBox(ctx context.Context, region string, reward map[string]any, lookups *eventRewardLookups) map[string]any {
+// It deliberately applies the regional fallback only to ranking reward
+// resource boxes. Event and range master data remain strictly region-scoped.
+func (handler *EventHandler) resolveRewardResourceBox(ctx context.Context, region string, reward map[string]any, lookups *eventRewardLookups) (map[string]any, error) {
+	if handler == nil || handler.masterDataSync == nil {
+		return nil, nil
+	}
 	if lookups == nil {
-		lookups = handler.loadEventRewardLookups(ctx, region, []any{map[string]any{"eventRankingRewards": []any{reward}}})
+		var err error
+		if lookups, err = handler.loadEventRewardLookups(ctx, region, []any{map[string]any{"eventRankingRewards": []any{reward}}}); err != nil {
+			return nil, err
+		}
 	}
-	resolved := handler.resolveRewardResourceBoxWithRegion(ctx, region, reward, lookups)
-	if resolved == nil {
-		return nil
+
+	source, ok := lookups.boxes[shared.NormalizeAnyID(reward["resourceBoxId"])]
+	if !ok {
+		return nil, nil
 	}
-	return resolved.record
+	result := shared.PickFields(source.record, []string{"id", "resourceBoxPurpose", "resourceBoxType", "details"})
+	details, _ := source.record["details"].([]any)
+	enriched, err := handler.enrichRewardResourceBoxDetails(ctx, source.region, details, lookups.records[source.region])
+	if err != nil {
+		return nil, err
+	}
+	result["details"] = enriched
+	return result, nil
 }
 
 type resolvedRewardResourceBox struct {
 	record map[string]any
 	region string
-}
-
-// resolveRewardResourceBoxWithRegion deliberately applies the regional fallback
-// only to ranking reward resource boxes. Event and range master data remain
-// strictly region-scoped.
-func (handler *EventHandler) resolveRewardResourceBoxWithRegion(ctx context.Context, region string, reward map[string]any, lookups *eventRewardLookups) *resolvedRewardResourceBox {
-	if handler == nil || handler.masterDataSync == nil || lookups == nil {
-		return nil
-	}
-
-	source, ok := lookups.boxes[shared.NormalizeAnyID(reward["resourceBoxId"])]
-	if !ok {
-		return nil
-	}
-	result := pickFields(source.record, []string{"id", "resourceBoxPurpose", "resourceBoxType", "details"})
-	details, _ := source.record["details"].([]any)
-	result["details"] = handler.enrichRewardResourceBoxDetails(ctx, source.region, details, lookups.records[source.region])
-	return &resolvedRewardResourceBox{record: result, region: source.region}
 }
 
 // eventRewardLookups holds, for one request, the ranking reward boxes its
@@ -525,11 +580,12 @@ type eventRewardLookups struct {
 
 // loadEventRewardLookups reads the event_ranking_reward boxes of every reward
 // in ranges, falling back to JP for boxes the region lacks or cannot use, then
-// prefetches the records their details name.
-func (handler *EventHandler) loadEventRewardLookups(ctx context.Context, region string, ranges []any) *eventRewardLookups {
+// prefetches the records their details name. A failed box read is returned:
+// it must not pass for a missing box.
+func (handler *EventHandler) loadEventRewardLookups(ctx context.Context, region string, ranges []any) (*eventRewardLookups, error) {
 	lookups := &eventRewardLookups{boxes: map[string]resolvedRewardResourceBox{}, records: map[string]*shared.PrefetchedRecords{}}
 	if handler == nil || handler.masterDataSync == nil {
-		return lookups
+		return lookups, nil
 	}
 
 	pending := make([]string, 0)
@@ -550,27 +606,23 @@ func (handler *EventHandler) loadEventRewardLookups(ctx context.Context, region 
 		if len(pending) == 0 {
 			break
 		}
-		keys := make([]map[string]any, len(pending))
-		for index, id := range pending {
-			keys[index] = map[string]any{"id": id, "resourceBoxPurpose": "event_ranking_reward"}
+		var err error
+		if pending, err = handler.loadEventRewardBoxes(ctx, sourceRegion, pending, lookups); err != nil {
+			return nil, err
 		}
-		boxes, err := handler.masterDataSync.GetByCompositeKeys(ctx, sourceRegion, "resourceboxes", keys)
-		if err != nil {
-			continue
-		}
-		remaining := pending[:0:0]
-		for index, id := range pending {
-			if index < len(boxes) && boxes[index] != nil && isUsableEventRankingResourceBox(boxes[index]) {
-				lookups.boxes[id] = resolvedRewardResourceBox{record: boxes[index], region: sourceRegion}
-			} else {
-				remaining = append(remaining, id)
-			}
-		}
-		pending = remaining
 	}
 
+	for sourceRegion, details := range rewardBoxDetailsByRegion(lookups.boxes) {
+		lookups.records[sourceRegion] = handler.prefetchRewardDetailRecords(ctx, sourceRegion, details)
+	}
+	return lookups, nil
+}
+
+// rewardBoxDetailsByRegion collects the details of boxes by the region each
+// box came from.
+func rewardBoxDetailsByRegion(boxes map[string]resolvedRewardResourceBox) map[string][]map[string]any {
 	detailsByRegion := make(map[string][]map[string]any)
-	for _, box := range lookups.boxes {
+	for _, box := range boxes {
 		details, _ := box.record["details"].([]any)
 		for _, item := range details {
 			if detail, ok := item.(map[string]any); ok {
@@ -578,14 +630,34 @@ func (handler *EventHandler) loadEventRewardLookups(ctx context.Context, region 
 			}
 		}
 	}
-	for sourceRegion, details := range detailsByRegion {
-		lookups.records[sourceRegion] = handler.prefetchRewardDetailRecords(ctx, sourceRegion, details)
+	return detailsByRegion
+}
+
+// loadEventRewardBoxes reads the pending ranking reward boxes from
+// sourceRegion into lookups, and returns the IDs it found no usable box for.
+func (handler *EventHandler) loadEventRewardBoxes(ctx context.Context, sourceRegion string, pending []string, lookups *eventRewardLookups) ([]string, error) {
+	keys := make([]map[string]any, len(pending))
+	for index, id := range pending {
+		keys[index] = map[string]any{"id": id, "resourceBoxPurpose": "event_ranking_reward"}
 	}
-	return lookups
+	boxes, err := handler.masterDataSync.GetByCompositeKeys(ctx, sourceRegion, "resourceboxes", keys)
+	if err != nil {
+		return nil, err
+	}
+	remaining := pending[:0:0]
+	for index, id := range pending {
+		if index < len(boxes) && boxes[index] != nil && isUsableEventRankingResourceBox(boxes[index]) {
+			lookups.boxes[id] = resolvedRewardResourceBox{record: boxes[index], region: sourceRegion}
+		} else {
+			remaining = append(remaining, id)
+		}
+	}
+	return remaining, nil
 }
 
 // prefetchRewardDetailRecords reads the items and titles details name, then
-// the titles' groups. A failed read leaves those lookups to GetByID.
+// the titles' groups. A failed batch read leaves those lookups to GetByID,
+// whose errors the enrichment returns.
 func (handler *EventHandler) prefetchRewardDetailRecords(ctx context.Context, region string, details []map[string]any) *shared.PrefetchedRecords {
 	records, err := shared.PrefetchRecords(ctx, handler.masterDataSync, region, shared.RewardItemIDsByEntity(details))
 	if err != nil {
@@ -638,7 +710,7 @@ func isUsableEventRankingResourceBox(resourceBox map[string]any) bool {
 	return ok && len(details) > 0
 }
 
-func (handler *EventHandler) enrichRewardResourceBoxDetails(ctx context.Context, region string, details []any, records *shared.PrefetchedRecords) []any {
+func (handler *EventHandler) enrichRewardResourceBoxDetails(ctx context.Context, region string, details []any, records *shared.PrefetchedRecords) ([]any, error) {
 	lookup := shared.RecordLookup(handler.masterDataSync.GetByID)
 	if records != nil {
 		lookup = records.Lookup
@@ -652,41 +724,24 @@ func (handler *EventHandler) enrichRewardResourceBoxDetails(ctx context.Context,
 		}
 
 		detail := copyRecord(detailRecord)
-		if honor := resolveRewardHonor(ctx, lookup, region, detailRecord); honor != nil {
+		honor, err := shared.RewardHonor(ctx, lookup, region, detailRecord)
+		if err != nil {
+			return nil, err
+		}
+		if honor != nil {
 			detail["honor"] = honor
 		}
-		for key, value := range shared.RewardItemFields(ctx, shared.RewardItemRecordLookup(lookup), region, detailRecord) {
+		fields, err := shared.RewardItemFields(ctx, shared.RewardItemRecordLookup(lookup), region, detailRecord)
+		if err != nil {
+			return nil, err
+		}
+		for key, value := range fields {
 			detail[key] = value
 		}
 		items = append(items, detail)
 	}
 
-	return items
-}
-
-func resolveRewardHonor(ctx context.Context, lookup shared.RecordLookup, region string, detail map[string]any) map[string]any {
-	if shared.NormalizeComparableText(detail["resourceType"]) != "honor" {
-		return nil
-	}
-
-	honorID := shared.NormalizeAnyID(detail["resourceId"])
-	if honorID == "" {
-		return nil
-	}
-
-	honor, found, err := lookup(ctx, region, "honors", honorID)
-	if err != nil || !found {
-		return nil
-	}
-
-	result := pickFields(honor, []string{"id", "groupId", "honorRarity", "honorMissionType", "honorType", "assetbundleName", "name", "levels"})
-	if groupID := shared.NormalizeAnyID(honor["groupId"]); groupID != "" {
-		if honorGroup, found, err := lookup(ctx, region, "honorgroups", groupID); err == nil && found {
-			result["group"] = pickFields(honorGroup, []string{"id", "name", "honorType", "backgroundAssetbundleName", "frameName"})
-		}
-	}
-
-	return result
+	return items, nil
 }
 
 // MusicsByID godoc
@@ -810,7 +865,9 @@ func (handler *EventHandler) buildEventBonuses(ctx context.Context, region strin
 			return nil, fmt.Errorf("failed to query %s", dataset.Label)
 		}
 		if dataset.Entity == "eventdeckbonuses" {
-			items = handler.enrichEventDeckBonuses(ctx, region, items)
+			if items, err = handler.enrichEventDeckBonuses(ctx, region, items); err != nil {
+				return nil, fmt.Errorf("failed to query %s", dataset.Label)
+			}
 		}
 		payload[dataset.ResponseKey] = items
 	}
@@ -818,49 +875,54 @@ func (handler *EventHandler) buildEventBonuses(ctx context.Context, region strin
 	return payload, nil
 }
 
-func (handler *EventHandler) enrichEventDeckBonuses(ctx context.Context, region string, items []map[string]any) []map[string]any {
+func (handler *EventHandler) enrichEventDeckBonuses(ctx context.Context, region string, items []map[string]any) ([]map[string]any, error) {
 	if len(items) == 0 {
-		return items
+		return items, nil
 	}
 
 	enrichedItems := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		enrichedItem := copyRecord(item)
-		handler.enrichEventDeckBonus(ctx, region, enrichedItem)
+		if err := handler.enrichEventDeckBonus(ctx, region, enrichedItem); err != nil {
+			return nil, err
+		}
 		enrichedItems = append(enrichedItems, enrichedItem)
 	}
 
-	return enrichedItems
+	return enrichedItems, nil
 }
 
-func (handler *EventHandler) enrichEventDeckBonus(ctx context.Context, region string, item map[string]any) {
+// enrichEventDeckBonus adds the bonus's character unit and character fields.
+// A missing unit or character leaves its fields out; a read error is returned.
+func (handler *EventHandler) enrichEventDeckBonus(ctx context.Context, region string, item map[string]any) error {
 	gameCharacterUnitID := shared.NormalizeAnyID(item["gameCharacterUnitId"])
 	if gameCharacterUnitID == "" {
-		return
+		return nil
 	}
 
 	gameCharacterUnit, found, err := handler.masterDataSync.GetByID(ctx, region, "gamecharacterunits", gameCharacterUnitID)
 	if err != nil || !found {
-		return
+		return err
 	}
 
-	for key, value := range pickFields(gameCharacterUnit, []string{"gameCharacterId", "unit", "colorCode"}) {
+	for key, value := range shared.PickFields(gameCharacterUnit, []string{"gameCharacterId", "unit", "colorCode"}) {
 		item[key] = value
 	}
 
 	gameCharacterID := shared.NormalizeAnyID(gameCharacterUnit["gameCharacterId"])
 	if gameCharacterID == "" {
-		return
+		return nil
 	}
 
 	gameCharacter, found, err := handler.masterDataSync.GetByID(ctx, region, "gamecharacters", gameCharacterID)
 	if err != nil || !found {
-		return
+		return err
 	}
 
-	for key, value := range pickFields(gameCharacter, []string{"firstName", "givenName"}) {
+	for key, value := range shared.PickFields(gameCharacter, []string{"firstName", "givenName"}) {
 		item[key] = value
 	}
+	return nil
 }
 
 func (handler *EventHandler) buildEventDetailAggregate(ctx context.Context, region string, eventID string, record map[string]any) (gin.H, error) {
@@ -885,12 +947,25 @@ func (handler *EventHandler) buildEventDetailAggregate(ctx context.Context, regi
 	}
 
 	rewardRanges := eventRewardRanges(record)
-	previewRanges := handler.buildEventRewardPreview(ctx, region, rewardRanges)
+	previewRanges, err := handler.buildEventRewardPreview(ctx, region, rewardRanges)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query event rewards")
+	}
+
+	event, err := handler.buildEventDetailWithUnits(ctx, region, record)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query event")
+	}
+
+	isCurrent, err := handler.isCurrentEvent(ctx, region, eventID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query current event")
+	}
 
 	return gin.H{
-		"event":            handler.buildEventDetail(ctx, region, record, handler.loadEventUnitLookup(ctx, region, []map[string]any{record})),
+		"event":            event,
 		"availableRegions": availableRegions,
-		"isCurrentEvent":   handler.isCurrentEvent(ctx, region, eventID),
+		"isCurrentEvent":   isCurrent,
 		"bonuses":          bonuses,
 		"cards": gin.H{
 			"items": cards,
@@ -936,17 +1011,18 @@ func (handler *EventHandler) buildEnrichedEventMusics(ctx context.Context, regio
 }
 
 // isCurrentEvent reports whether eventID is the current event, and tells the
-// response cache when that can next change.
-func (handler *EventHandler) isCurrentEvent(ctx context.Context, region string, eventID string) bool {
+// response cache when that can next change. A read error is returned, so it
+// never passes for "not current".
+func (handler *EventHandler) isCurrentEvent(ctx context.Context, region string, eventID string) (bool, error) {
 	currentEvent, found, until, err := handler.masterDataSync.CurrentEventUntil(ctx, region, time.Now().UTC())
 	if err != nil {
-		return false
+		return false, err
 	}
 	cachehint.ValidUntil(ctx, until)
 	if !found {
-		return false
+		return false, nil
 	}
-	return shared.NormalizeAnyID(currentEvent["id"]) == shared.NormalizeAnyID(eventID)
+	return shared.NormalizeAnyID(currentEvent["id"]) == shared.NormalizeAnyID(eventID), nil
 }
 
 func eventRewardRanges(record map[string]any) []any {
@@ -961,7 +1037,7 @@ func eventRewardRanges(record map[string]any) []any {
 	return []any{value}
 }
 
-func (handler *EventHandler) buildEventRewardPreview(ctx context.Context, region string, ranges []any) []any {
+func (handler *EventHandler) buildEventRewardPreview(ctx context.Context, region string, ranges []any) ([]any, error) {
 	previewSource := make([]any, 0, eventDetailRewardPreviewLimit)
 	selected := make(map[int]bool)
 	orderedIndices := eventRewardRangeIndicesByRank(ranges)
@@ -980,10 +1056,13 @@ func (handler *EventHandler) buildEventRewardPreview(ctx context.Context, region
 	// The final degree reward rank is chosen from all ranges, rather than from
 	// rank borders: a degree can occur in any inclusive reward interval. Every
 	// range's boxes are read at once, since the scan may look at all of them.
-	lookups := handler.loadEventRewardLookups(ctx, region, ranges)
+	lookups, err := handler.loadEventRewardLookups(ctx, region, ranges)
+	if err != nil {
+		return nil, err
+	}
 	for offset := len(orderedIndices) - 1; offset >= 0; offset-- {
 		index := orderedIndices[offset]
-		if selected[index] || !handler.eventRewardRangeHasDegree(ctx, region, ranges[index], lookups) {
+		if selected[index] || !eventRewardRangeHasDegree(ranges[index], lookups) {
 			continue
 		}
 		selected[index] = true
@@ -1048,7 +1127,9 @@ func eventRewardRangeToRank(item any) (float64, bool) {
 	return numericRank(rangeRecord["toRank"])
 }
 
-func (handler *EventHandler) eventRewardRangeHasDegree(ctx context.Context, region string, item any, lookups *eventRewardLookups) bool {
+// eventRewardRangeHasDegree reports whether a reward box of the range, as
+// resolved in lookups, gives a title.
+func eventRewardRangeHasDegree(item any, lookups *eventRewardLookups) bool {
 	rangeRecord, ok := item.(map[string]any)
 	if !ok {
 		return false
@@ -1066,11 +1147,11 @@ func (handler *EventHandler) eventRewardRangeHasDegree(ctx context.Context, regi
 		if !ok {
 			continue
 		}
-		resourceBox := handler.resolveRewardResourceBox(ctx, region, reward, lookups)
-		if resourceBox == nil {
+		resourceBox, ok := lookups.boxes[shared.NormalizeAnyID(reward["resourceBoxId"])]
+		if !ok {
 			continue
 		}
-		details, ok := resourceBox["details"].([]any)
+		details, ok := resourceBox.record["details"].([]any)
 		if !ok {
 			continue
 		}
@@ -1165,12 +1246,7 @@ func (handler *EventHandler) findEventBonusItems(ctx context.Context, region str
 		return nil, err
 	}
 
-	items := make([]map[string]any, 0, len(matches[0]))
-	for _, record := range matches[0] {
-		items = append(items, shared.BuildRecordWithReleaseCondition(ctx, handler.masterDataSync, region, record))
-	}
-
-	return items, nil
+	return shared.BuildRecordsWithReleaseCondition(ctx, handler.masterDataSync, region, matches[0])
 }
 
 func (handler *EventHandler) enrichEventCards(ctx context.Context, region string, items []map[string]any) error {
@@ -1293,7 +1369,7 @@ func buildEventBase(record map[string]any) map[string]any {
 }
 
 func buildCurrentEventBase(record map[string]any) map[string]any {
-	return pickFields(record, []string{
+	return shared.PickFields(record, []string{
 		"id",
 		"name",
 		"startAt",
@@ -1305,17 +1381,21 @@ func buildCurrentEventBase(record map[string]any) map[string]any {
 	})
 }
 
-func (handler *EventHandler) buildEventList(ctx context.Context, region string, lookup eventUnitLookup, records []map[string]any) []map[string]any {
+func (handler *EventHandler) buildEventList(ctx context.Context, region string, lookup eventUnitLookup, records []map[string]any) ([]map[string]any, error) {
 	items := make([]map[string]any, 0, len(records))
 	for _, record := range records {
-		items = append(items, handler.buildEventListItem(ctx, region, record, lookup))
+		item, err := handler.buildEventListItem(ctx, region, record, lookup)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
 	}
 
-	return items
+	return items, nil
 }
 
-func (handler *EventHandler) buildEventListItem(ctx context.Context, region string, record map[string]any, lookup eventUnitLookup) map[string]any {
-	result := pickFields(record, []string{
+func (handler *EventHandler) buildEventListItem(ctx context.Context, region string, record map[string]any, lookup eventUnitLookup) (map[string]any, error) {
+	result := shared.PickFields(record, []string{
 		"id",
 		"name",
 		"eventType",
@@ -1326,24 +1406,38 @@ func (handler *EventHandler) buildEventListItem(ctx context.Context, region stri
 		"isCountLeaderCharacterPlay",
 	})
 	if record == nil || handler == nil || handler.masterDataSync == nil {
-		return result
+		return result, nil
 	}
 
 	eventStory := lookup.findEventStory(shared.NormalizeAnyID(record["id"]))
 	if unit := handler.resolveEventUnitCode(record, eventStory, lookup); unit != "" {
 		result["unit"] = unit
 	}
-	if bannerGameCharacterID := handler.resolveBannerGameCharacterID(ctx, region, eventStory); bannerGameCharacterID != nil {
+	bannerGameCharacter, err := handler.resolveBannerGameCharacter(ctx, region, eventStory)
+	if err != nil {
+		return nil, err
+	}
+	if bannerGameCharacterID := bannerGameCharacter["gameCharacterId"]; bannerGameCharacterID != nil {
 		result["bannerGameCharacterId"] = bannerGameCharacterID
 	}
 
-	return result
+	return result, nil
 }
 
-func (handler *EventHandler) buildEventDetail(ctx context.Context, region string, record map[string]any, lookup eventUnitLookup) map[string]any {
+// buildEventDetailWithUnits builds the event detail of record, reading its
+// story units first.
+func (handler *EventHandler) buildEventDetailWithUnits(ctx context.Context, region string, record map[string]any) (map[string]any, error) {
+	lookup, err := handler.loadEventUnitLookup(ctx, region, []map[string]any{record})
+	if err != nil {
+		return nil, err
+	}
+	return handler.buildEventDetail(ctx, region, record, lookup)
+}
+
+func (handler *EventHandler) buildEventDetail(ctx context.Context, region string, record map[string]any, lookup eventUnitLookup) (map[string]any, error) {
 	result := buildEventBase(record)
 	if record == nil || handler == nil || handler.masterDataSync == nil {
-		return result
+		return result, nil
 	}
 
 	eventStory := lookup.findEventStory(shared.NormalizeAnyID(record["id"]))
@@ -1352,27 +1446,37 @@ func (handler *EventHandler) buildEventDetail(ctx context.Context, region string
 		result["unit"] = unit
 	}
 
-	if bannerGameCharacter := handler.resolveBannerGameCharacter(ctx, region, eventStory); bannerGameCharacter != nil {
+	bannerGameCharacter, err := handler.resolveBannerGameCharacter(ctx, region, eventStory)
+	if err != nil {
+		return nil, err
+	}
+	if bannerGameCharacter != nil {
 		result["bannerGameCharacter"] = bannerGameCharacter
 	}
 
 	if rawVirtualLiveID, hasVirtualLiveID := record["virtualLiveId"]; hasVirtualLiveID {
 		delete(result, "virtualLiveId")
-
-		virtualLiveLookupID := shared.NormalizeAnyID(rawVirtualLiveID)
-		if virtualLiveLookupID == "" {
-			result["virtualLive"] = nil
-		} else {
-			virtualLive, found, err := handler.masterDataSync.GetByID(ctx, region, "virtuallives", virtualLiveLookupID)
-			if err != nil || !found {
-				result["virtualLive"] = nil
-			} else {
-				result["virtualLive"] = pickFields(virtualLive, []string{"assetbundleName", "endAt", "id", "name", "startAt", "virtualLiveType"})
-			}
+		virtualLive, err := handler.loadEventVirtualLive(ctx, region, shared.NormalizeAnyID(rawVirtualLiveID))
+		if err != nil {
+			return nil, err
 		}
+		result["virtualLive"] = virtualLive
 	}
 
-	return result
+	return result, nil
+}
+
+// loadEventVirtualLive returns the summary of the event's virtual live, or nil
+// when the ID is empty or the virtual live is missing.
+func (handler *EventHandler) loadEventVirtualLive(ctx context.Context, region string, virtualLiveID string) (map[string]any, error) {
+	if virtualLiveID == "" {
+		return nil, nil
+	}
+	virtualLive, found, err := handler.masterDataSync.GetByID(ctx, region, "virtuallives", virtualLiveID)
+	if err != nil || !found {
+		return nil, err
+	}
+	return shared.PickFields(virtualLive, []string{"assetbundleName", "endAt", "id", "name", "startAt", "virtualLiveType"}), nil
 }
 
 // eventUnitLookup resolves an event's primary unit from the related
@@ -1386,16 +1490,14 @@ type eventUnitLookup struct {
 	profileByUnit  map[string]map[string]any
 }
 
-// loadEventUnitLookup reads the three collections the unit resolution
-// needs. Read failures leave the affected map empty, matching the
-// previous helpers that swallowed read errors and fell back to the
-// event row's own unit field.
 // loadEventUnitLookup reads the stories and story units of events through the
-// eventId and eventStoryId indexes, plus the small unit profile table.
-func (handler *EventHandler) loadEventUnitLookup(ctx context.Context, region string, events []map[string]any) eventUnitLookup {
+// eventId and eventStoryId indexes, plus the small unit profile table. A read
+// error is returned: falling back to the event row's own unit would answer a
+// different unit, which the response cache would keep.
+func (handler *EventHandler) loadEventUnitLookup(ctx context.Context, region string, events []map[string]any) (eventUnitLookup, error) {
 	lookup := eventUnitLookup{}
 	if handler == nil || handler.masterDataSync == nil {
-		return lookup
+		return lookup, nil
 	}
 
 	eventLookups := make([][]any, 0, len(events))
@@ -1404,41 +1506,67 @@ func (handler *EventHandler) loadEventUnitLookup(ctx context.Context, region str
 			eventLookups = append(eventLookups, []any{eventID})
 		}
 	}
-	if stories, err := handler.masterDataSync.ListByIndex(ctx, region, "eventstories", "eventId", eventLookups); err == nil {
-		lookup.storyByEventID = make(map[string]map[string]any, len(eventLookups))
-		storyLookups := make([][]any, 0, len(eventLookups))
-		for _, story := range slices.Concat(stories...) {
-			eventID := shared.NormalizeAnyID(story["eventId"])
-			if eventID != "" {
-				lookup.storyByEventID[eventID] = story
-			}
-			if storyID := shared.NormalizeAnyID(story["id"]); storyID != "" {
-				storyLookups = append(storyLookups, []any{storyID})
-			}
-		}
+	storyLookups, err := handler.loadEventStories(ctx, region, eventLookups, &lookup)
+	if err != nil {
+		return eventUnitLookup{}, err
+	}
+	if err := handler.loadEventStoryUnits(ctx, region, storyLookups, &lookup); err != nil {
+		return eventUnitLookup{}, err
+	}
+	if err := handler.loadUnitProfiles(ctx, region, &lookup); err != nil {
+		return eventUnitLookup{}, err
+	}
+	return lookup, nil
+}
 
-		if units, err := handler.masterDataSync.ListByIndex(ctx, region, "eventstoryunits", "eventStoryId", storyLookups); err == nil {
-			lookup.unitsByStoryID = make(map[string][]map[string]any, len(storyLookups))
-			for _, unit := range slices.Concat(units...) {
-				storyID := shared.NormalizeAnyID(unit["eventStoryId"])
-				if storyID != "" {
-					lookup.unitsByStoryID[storyID] = append(lookup.unitsByStoryID[storyID], unit)
-				}
-			}
+// loadEventStories reads the events' stories into lookup and returns their
+// story ID lookups.
+func (handler *EventHandler) loadEventStories(ctx context.Context, region string, eventLookups [][]any, lookup *eventUnitLookup) ([][]any, error) {
+	stories, err := handler.masterDataSync.ListByIndex(ctx, region, "eventstories", "eventId", eventLookups)
+	if err != nil {
+		return nil, err
+	}
+	lookup.storyByEventID = make(map[string]map[string]any, len(eventLookups))
+	storyLookups := make([][]any, 0, len(eventLookups))
+	for _, story := range slices.Concat(stories...) {
+		if eventID := shared.NormalizeAnyID(story["eventId"]); eventID != "" {
+			lookup.storyByEventID[eventID] = story
+		}
+		if storyID := shared.NormalizeAnyID(story["id"]); storyID != "" {
+			storyLookups = append(storyLookups, []any{storyID})
 		}
 	}
+	return storyLookups, nil
+}
 
-	if profiles, err := handler.masterDataSync.ListAll(ctx, region, "unitprofiles"); err == nil {
-		lookup.profileByUnit = make(map[string]map[string]any, len(profiles))
-		for _, profile := range profiles {
-			unit := shared.NormalizeComparableText(profile["unit"])
-			if unit != "" {
-				lookup.profileByUnit[unit] = profile
-			}
+// loadEventStoryUnits reads the stories' unit rows into lookup.
+func (handler *EventHandler) loadEventStoryUnits(ctx context.Context, region string, storyLookups [][]any, lookup *eventUnitLookup) error {
+	units, err := handler.masterDataSync.ListByIndex(ctx, region, "eventstoryunits", "eventStoryId", storyLookups)
+	if err != nil {
+		return err
+	}
+	lookup.unitsByStoryID = make(map[string][]map[string]any, len(storyLookups))
+	for _, unit := range slices.Concat(units...) {
+		if storyID := shared.NormalizeAnyID(unit["eventStoryId"]); storyID != "" {
+			lookup.unitsByStoryID[storyID] = append(lookup.unitsByStoryID[storyID], unit)
 		}
 	}
+	return nil
+}
 
-	return lookup
+// loadUnitProfiles reads the region's unit profiles into lookup.
+func (handler *EventHandler) loadUnitProfiles(ctx context.Context, region string, lookup *eventUnitLookup) error {
+	profiles, err := handler.masterDataSync.ListAll(ctx, region, "unitprofiles")
+	if err != nil {
+		return err
+	}
+	lookup.profileByUnit = make(map[string]map[string]any, len(profiles))
+	for _, profile := range profiles {
+		if unit := shared.NormalizeComparableText(profile["unit"]); unit != "" {
+			lookup.profileByUnit[unit] = profile
+		}
+	}
+	return nil
 }
 
 func (lookup eventUnitLookup) findEventStory(eventID string) map[string]any {
@@ -1476,7 +1604,7 @@ func (handler *EventHandler) resolveEventUnit(record map[string]any, eventStory 
 		return nil
 	}
 
-	return pickFields(profile, []string{"unit", "unitName", "colorCode"})
+	return shared.PickFields(profile, []string{"unit", "unitName", "colorCode"})
 }
 
 func (handler *EventHandler) resolveEventUnitCode(record map[string]any, eventStory map[string]any, lookup eventUnitLookup) string {
@@ -1505,63 +1633,45 @@ func pickPrimaryEventStoryUnit(records []map[string]any) string {
 	return fallback
 }
 
-func (handler *EventHandler) resolveBannerGameCharacter(ctx context.Context, region string, eventStory map[string]any) map[string]any {
+// resolveBannerGameCharacter returns the story's banner character unit with
+// its character's name, or nil when the story has none or the unit is
+// missing. A missing character leaves its name out; a read error is returned.
+func (handler *EventHandler) resolveBannerGameCharacter(ctx context.Context, region string, eventStory map[string]any) (map[string]any, error) {
 	if eventStory == nil {
-		return nil
+		return nil, nil
 	}
 
 	bannerGameCharacterUnitID := shared.NormalizeAnyID(eventStory["bannerGameCharacterUnitId"])
 	if bannerGameCharacterUnitID == "" {
-		return nil
+		return nil, nil
 	}
 
 	gameCharacterUnit, found, err := handler.masterDataSync.GetByID(ctx, region, "gamecharacterunits", bannerGameCharacterUnitID)
 	if err != nil || !found {
-		return nil
+		return nil, err
 	}
 
-	result := pickFields(gameCharacterUnit, []string{"gameCharacterId", "unit", "colorCode"})
+	result := shared.PickFields(gameCharacterUnit, []string{"gameCharacterId", "unit", "colorCode"})
 	result["gameCharacterUnitId"] = gameCharacterUnit["id"]
 
 	gameCharacterID := shared.NormalizeAnyID(gameCharacterUnit["gameCharacterId"])
 	if gameCharacterID == "" {
-		return result
+		return result, nil
 	}
 
 	gameCharacter, found, err := handler.masterDataSync.GetByID(ctx, region, "gamecharacters", gameCharacterID)
-	if err != nil || !found {
-		return result
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return result, nil
 	}
 
-	for key, value := range pickFields(gameCharacter, []string{"firstName", "givenName"}) {
+	for key, value := range shared.PickFields(gameCharacter, []string{"firstName", "givenName"}) {
 		result[key] = value
 	}
 
-	return result
-}
-
-func (handler *EventHandler) resolveBannerGameCharacterID(ctx context.Context, region string, eventStory map[string]any) any {
-	bannerGameCharacter := handler.resolveBannerGameCharacter(ctx, region, eventStory)
-	if bannerGameCharacter == nil {
-		return nil
-	}
-
-	return bannerGameCharacter["gameCharacterId"]
-}
-
-func pickFields(record map[string]any, keys []string) map[string]any {
-	if record == nil {
-		return map[string]any{}
-	}
-
-	result := make(map[string]any, len(keys))
-	for _, key := range keys {
-		if value, ok := record[key]; ok {
-			result[key] = value
-		}
-	}
-
-	return result
+	return result, nil
 }
 
 func copyRecord(record map[string]any) map[string]any {

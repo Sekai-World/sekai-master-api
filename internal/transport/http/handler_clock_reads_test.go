@@ -25,7 +25,7 @@ var reviewedClockReads = map[string]string{
 	"admin/admin_login_handler.go:(*AdminLoginHandler).Callback":                       "admin login; not a public read, never cached",
 	"cards/card_handler.go:(*CardHandler).List":                                        "spoiler filter reports through shared.FilterSpoilerItemsContext",
 	"events/event_handler.go:(*EventHandler).Current":                                  "reports CurrentEventUntil's moment",
-	"events/event_handler.go:(*EventHandler).List":                                     "spoiler filter reports through shared.FilterSpoilerItemsContext",
+	"events/event_handler.go:(*EventHandler).listAllEvents":                            "spoiler filter reports through shared.FilterSpoilerItemsContext",
 	"events/event_handler.go:(*EventHandler).isCurrentEvent":                           "reports CurrentEventUntil's moment",
 	"gachas/gacha_handler.go:(*GachaHandler).List":                                     "spoiler filter and filterOngoingGachas report",
 	"gamenews/game_news_handler.go:(*GameNewsHandler).List":                            "filterCurrentGameNews reports",

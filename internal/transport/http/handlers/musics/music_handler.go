@@ -2009,7 +2009,10 @@ func (handler *MusicHandler) buildMusicVocalsByMusicID(ctx context.Context, regi
 
 	items := make([]map[string]any, 0, len(vocals))
 	for _, vocal := range vocals {
-		item := shared.BuildRecordWithReleaseCondition(ctx, handler.masterDataSync, region, cloneMusicVocalRecord(vocal))
+		item, err := shared.BuildRecordWithReleaseConditionResult(ctx, handler.masterDataSync, region, cloneMusicVocalRecord(vocal))
+		if err != nil {
+			return nil, err
+		}
 		enrichMusicVocalCharacterNames(item, characters)
 		items = append(items, item)
 	}

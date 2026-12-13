@@ -22,7 +22,9 @@ func optionalBool(record map[string]any, key string) *bool {
 	return &value
 }
 
-func (handler *LookupHandler) resolveCharacter2DDisplayName(ctx context.Context, region string, characterType string, characterID int64) string {
+// resolveCharacter2DDisplayName returns the character's display name, or ""
+// when the character type has none or the character is missing.
+func (handler *LookupHandler) resolveCharacter2DDisplayName(ctx context.Context, region string, characterType string, characterID int64) (string, error) {
 	entity := ""
 	switch characterType {
 	case "", "game_character":
@@ -32,16 +34,16 @@ func (handler *LookupHandler) resolveCharacter2DDisplayName(ctx context.Context,
 	case "sub_game_character":
 		entity = "subgamecharacters"
 	default:
-		return ""
+		return "", nil
 	}
 
 	character, found, err := handler.masterDataSync.GetByID(ctx, region, entity, strconv.FormatInt(characterID, 10))
 	if err != nil || !found {
-		return ""
+		return "", err
 	}
 
 	if entity != "gamecharacters" {
-		return strings.TrimSpace(shared.NormalizeAnyID(character["name"]))
+		return strings.TrimSpace(shared.NormalizeAnyID(character["name"])), nil
 	}
 
 	nameParts := make([]string, 0, 2)
@@ -50,19 +52,19 @@ func (handler *LookupHandler) resolveCharacter2DDisplayName(ctx context.Context,
 			nameParts = append(nameParts, name)
 		}
 	}
-	return strings.Join(nameParts, " ")
+	return strings.Join(nameParts, " "), nil
 }
 
 func (handler *LookupHandler) loadCharacter2DBatchItems(ctx context.Context, region string, ids []int64) ([]shared.Character2DBatchItem, []int64, error) {
-	return loadCharacterBatchItems(handler, ctx, region, "character2ds", ids, func(id int64, record map[string]any) (shared.Character2DBatchItem, bool) {
+	return loadCharacterBatchItems(handler, ctx, region, "character2ds", ids, func(id int64, record map[string]any) (shared.Character2DBatchItem, bool, error) {
 		return handler.buildCharacter2DBatchItem(ctx, region, id, record)
 	})
 }
 
-func (handler *LookupHandler) buildCharacter2DBatchItem(ctx context.Context, region string, id int64, record map[string]any) (shared.Character2DBatchItem, bool) {
+func (handler *LookupHandler) buildCharacter2DBatchItem(ctx context.Context, region string, id int64, record map[string]any) (shared.Character2DBatchItem, bool, error) {
 	gameCharacterID, ok := normalizePositiveInt64(record["characterId"])
 	if !ok {
-		return shared.Character2DBatchItem{}, false
+		return shared.Character2DBatchItem{}, false, nil
 	}
 
 	characterType := strings.TrimSpace(shared.NormalizeAnyID(record["characterType"]))
@@ -75,11 +77,15 @@ func (handler *LookupHandler) buildCharacter2DBatchItem(ctx context.Context, reg
 		IsNextGrade:          optionalBool(record, "isNextGrade"),
 		IsEnabledFlipDisplay: optionalBool(record, "isEnabledFlipDisplay"),
 	}
-	if displayName := handler.resolveCharacter2DDisplayName(ctx, region, characterType, gameCharacterID); displayName != "" {
+	displayName, err := handler.resolveCharacter2DDisplayName(ctx, region, characterType, gameCharacterID)
+	if err != nil {
+		return shared.Character2DBatchItem{}, false, err
+	}
+	if displayName != "" {
 		item.DisplayName = displayName
 	}
 
-	return item, true
+	return item, true, nil
 }
 
 // Character2DsBatch godoc

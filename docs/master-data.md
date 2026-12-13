@@ -39,6 +39,7 @@ Set `MASTER_DATA_GITHUB_TOKEN` if higher GitHub API rate limits are needed.
 - Store writes are per entity: an entity whose source digest and derived-data versions match is skipped, and a changed entity is rewritten in one transaction (see [PostgreSQL Store](#postgresql-store)).
 - A changed region's whole extracted payload stays in memory from extraction through the store (about 290 MB of compact JSON records for JP at 6.8.0). Blocks and projections are zstd-compressed by pooled single-concurrency encoders, and reads share one decoder.
 - Sync status is persisted in `master_data_sync_status`; latest status is exposed through `master_data_sync_status_latest`.
+- A full region sync persists the `running` status before it writes any data. If that write fails, the region's sync fails at once: the job reports the region as failed and a `failed` event in phase `start` is published, but no status is saved, so the region's data and its previous status stay current and it keeps answering (and caching) as before; other regions continue. Without the `running` status, readers would keep caching answers under the region's old revision while its data is rewritten. If the final `success` write fails after the data is written, the failure is recorded for the job and the region stays `running`: it keeps answering from the new data, uncached, until the next sync.
 - Sync status includes region, state, file count, source info, source commit, sync duration, and timestamps.
 - Sync events are exposed through `GET /api/v1/admin/master-data/events`.
 - GitHub webhooks require `MASTER_DATA_GITHUB_WEBHOOK_SECRET` and a valid `X-Hub-Signature-256` header. If the secret is empty, the webhook endpoint returns `503 GITHUB_WEBHOOK_DISABLED`.
@@ -115,7 +116,9 @@ the slowest computed read routes in Redis (`cachedRoutes` in
   or a deploy therefore retires every entry of the region; nothing is
   invalidated by hand.
 - While the region's latest status is not `success` (a sync is running or
-  failed), requests bypass the cache.
+  failed), requests bypass the cache. The status is read again after the
+  handler runs, and the response is not stored when it changed (a sync
+  started or finished meanwhile) or cannot be read.
 - Only `200` responses up to `CACHE_MAX_ENTRY_BYTES` are stored, for
   `CACHE_TTL_SECONDS` or until the moment the handler reported through
   `cachehint.ValidUntil` (the next spoiler reveal, the next change of the
@@ -125,7 +128,8 @@ the slowest computed read routes in Redis (`cachedRoutes` in
   Redis is never a readiness input. Concurrent misses for one key share one
   handler run.
 - Responses carry `X-Cache: hit`, `miss`, or `bypass`, and
-  `sekai_http_cache_requests_total{route,result}` counts lookups.
+  `sekai_http_cache_requests_total{route,result}` counts lookups (`skip`
+  counts a miss not stored because the revision changed).
 - A hit reports the stored validity moment again, so the edge cache headers
   (`EDGE_CACHE_ENABLED`, [api.md](api.md#caching-headers)) bound it like a
   handler run.
@@ -152,6 +156,6 @@ Query behavior:
 - Event by-id omits `eventRankingRewardRanges`; use the rewards endpoint.
 - Gacha list accepts the optional `ongoing` boolean. When `ongoing=true`, only records with `startAt <= now <= endAt` are returned, with filtering applied before sorting and pagination; omitted or `false` preserves the existing list behavior.
 - Virtual live base response omits items, schedules, and setlists; use dedicated endpoints.
-- If a top-level `releaseConditionId` exists, the response expands `releaseCondition` and hides `releaseConditionId`. Missing related records produce `null`; storage failures on required music/card enrichment paths return the endpoint's existing query error instead of an incomplete `200` response.
+- If a top-level `releaseConditionId` exists, the response expands `releaseCondition` and hides `releaseConditionId`. Missing related records produce `null`; storage failures on any enrichment read return the endpoint's existing query error instead of an incomplete `200` response (see [api.md](api.md#store-read-errors)).
 - Region data endpoints return `503 REGION_DATA_NOT_READY` until the region's persisted sync status is `success` and the store holds records of the entity the endpoint reads (`shared.EnsureRegionReadyForEntityRecords`), so they cannot expose a first sync in progress or failed sync contents. While a sync is `running`, the status that counts is the region's latest one that is not `running` (`MasterDataSyncUsecase.HasSuccessfulSync`): a region whose previous sync succeeded keeps answering from the store. Each entity is replaced in its own transaction, so a response during the sync can combine entities of the previous and the new commit, a list page read while its entity is replaced can come back short, and `/versions` reports the previous version payload until the sync ends. A sync interrupted by a shutdown or crash leaves the region `running` in that mixed state until a later sync finishes; the startup sync (`MASTER_DATA_AUTO_SYNC`) or interrupted-sync recovery (`MASTER_DATA_RECOVER_INTERRUPTED_SYNC`, on by default) starts one. An entity the region's source does not have (for example CN `gameNews`) reads as empty once the store holds any data for the region; an empty store keeps every endpoint at `503`.
 - Availability endpoints list the regions that pass the same status rule and hold the requested record.

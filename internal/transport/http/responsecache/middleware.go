@@ -32,6 +32,12 @@ const keyPrefix = "sekai-master-api:cache:v2:"
 // sooner is served uncached.
 const minTTL = time.Second
 
+// revisionRecheckTimeout bounds the revision read before a store, like the
+// store's own 50 ms default (CACHE_REDIS_TIMEOUT_MS). Requests waiting on the
+// same key are answered after it, so it stays short; a slow read only skips
+// the store.
+const revisionRecheckTimeout = 50 * time.Millisecond
+
 // RevisionSource identifies a region's stored data. It reports false while
 // the region may be changing or unavailable.
 type RevisionSource interface {
@@ -74,7 +80,7 @@ func New(options Options) (*Cache, error) {
 	}
 	requests, err := otel.Meter("sekai-master-api/http").Int64Counter(
 		"sekai_http_cache_requests_total",
-		apimetric.WithDescription("Response cache lookups by route and result (hit, miss, bypass, error)."),
+		apimetric.WithDescription("Response cache lookups by route and result (hit, miss, bypass, skip, error)."),
 	)
 	if err != nil {
 		return nil, err
@@ -125,7 +131,7 @@ func (cache *Cache) handle(c *gin.Context) {
 	leader := false
 	shared, _, _ := cache.flight.Do(key, func() (any, error) {
 		leader = true
-		return cache.fill(c, route, key), nil
+		return cache.fill(c, route, key, region, revision), nil
 	})
 	if leader {
 		return
@@ -141,7 +147,7 @@ func (cache *Cache) handle(c *gin.Context) {
 
 // fill runs the handler, stores a cacheable response, and returns it for
 // requests waiting on the same key (nil when it is not cacheable).
-func (cache *Cache) fill(c *gin.Context, route, key string) *entry {
+func (cache *Cache) fill(c *gin.Context, route, key, region, revision string) *entry {
 	hintCtx, hint := cachehint.WithHint(c.Request.Context())
 	c.Request = c.Request.WithContext(hintCtx)
 	recorder := &recorder{ResponseWriter: c.Writer, limit: cache.options.MaxEntryBytes}
@@ -172,11 +178,36 @@ func (cache *Cache) fill(c *gin.Context, route, key string) *entry {
 	}
 	// The response is already sent; storing it must not depend on the client
 	// staying connected.
-	if err := cache.options.Store.Set(context.WithoutCancel(hintCtx), key, encodeEntry(*value), ttl); err != nil {
+	storeCtx := context.WithoutCancel(hintCtx)
+	if !cache.revisionUnchanged(storeCtx, route, region, revision) {
+		return value
+	}
+	if err := cache.options.Store.Set(storeCtx, key, encodeEntry(*value), ttl); err != nil {
 		cache.count(hintCtx, route, "error")
 		logging.FromContext(hintCtx).Warnw("response cache store failed", "component", "response-cache", "route", route, "error", err)
 	}
 	return value
+}
+
+// revisionUnchanged reports whether the region's revision is still the one
+// the key was made with. A sync that started or finished while the handler
+// ran may have changed the data the handler read, so its answer must not be
+// stored under the old revision: that skip counts as "skip". A failed read
+// skips the store too and counts as "error".
+func (cache *Cache) revisionUnchanged(ctx context.Context, route, region, revision string) bool {
+	ctx, cancel := context.WithTimeout(ctx, revisionRecheckTimeout)
+	defer cancel()
+	current, ok, err := cache.options.Revisions.RegionCacheRevision(ctx, region)
+	if err != nil {
+		cache.count(ctx, route, "error")
+		logging.FromContext(ctx).Warnw("response cache revision recheck failed", "component", "response-cache", "route", route, "error", err)
+		return false
+	}
+	if !ok || current != revision {
+		cache.count(ctx, route, "skip")
+		return false
+	}
+	return true
 }
 
 func (cache *Cache) bypass(c *gin.Context, route string, err error) {

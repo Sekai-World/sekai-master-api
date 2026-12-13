@@ -19,10 +19,10 @@ func normalizePositiveInt64(value any) (int64, bool) {
 	return id, err == nil && id > 0
 }
 
-func buildCharacter3DBatchItem(id int64, record map[string]any) (shared.Character3DBatchItem, bool) {
+func buildCharacter3DBatchItem(id int64, record map[string]any) (shared.Character3DBatchItem, bool, error) {
 	gameCharacterID, ok := normalizePositiveInt64(record["characterId"])
 	if !ok {
-		return shared.Character3DBatchItem{}, false
+		return shared.Character3DBatchItem{}, false, nil
 	}
 
 	return shared.Character3DBatchItem{
@@ -30,7 +30,7 @@ func buildCharacter3DBatchItem(id int64, record map[string]any) (shared.Characte
 		GameCharacterID: gameCharacterID,
 		Unit:            strings.TrimSpace(shared.NormalizeAnyID(record["unit"])),
 		Name:            strings.TrimSpace(shared.NormalizeAnyID(record["name"])),
-	}, true
+	}, true, nil
 }
 
 func (handler *LookupHandler) loadCharacter3DBatchItems(ctx context.Context, region string, ids []int64) ([]shared.Character3DBatchItem, []int64, error) {

@@ -983,7 +983,9 @@ func (task *regionSyncTask) publishRegionProgress(ctx context.Context, status, p
 // runRegionFullSync loads the region payload from the source, stores it, and
 // persists the success status.
 func (task *regionSyncTask) runRegionFullSync(ctx, regionCtx context.Context) {
-	task.persistRunningStatus(ctx)
+	if task.persistRunningStatus(ctx) {
+		return
+	}
 	task.publishLoadPhase(ctx)
 
 	collectorCtx := task.collectorContext(ctx, regionCtx)
@@ -1031,10 +1033,18 @@ func (task *regionSyncTask) runRegionFullSync(ctx, regionCtx context.Context) {
 	task.finishRegionSuccess(ctx, len(payload))
 }
 
-// persistRunningStatus marks the region as running before the load starts.
-// Persist failures are logged but do not abort the sync.
-func (task *regionSyncTask) persistRunningStatus(ctx context.Context) {
-	if err := task.usecase.saveStatus(ctx, masterdata.SyncStatus{
+// persistRunningStatus marks the region as running before the load starts,
+// and reports whether the region failed. The running status is what tells
+// readers the store is being rewritten: while it is current, the response
+// cache stops keying answers by the region's revision (RegionCacheRevision).
+// Rewriting the store without it would let answers computed from half-written
+// data be cached under the old revision, so a persist failure aborts the
+// region before any data is written. The failure is recorded for the job and
+// published as a failed event in phase "start", but no status is saved: the
+// stored data and its previous status, still correct, stay current. Other
+// regions are unaffected.
+func (task *regionSyncTask) persistRunningStatus(ctx context.Context) bool {
+	err := task.usecase.saveStatus(ctx, masterdata.SyncStatus{
 		Region:         task.source.Region,
 		Status:         "running",
 		FileCount:      0,
@@ -1043,9 +1053,36 @@ func (task *regionSyncTask) persistRunningStatus(ctx context.Context) {
 		SourceCommit:   task.resolvedCommit,
 		Source:         task.source,
 		UpdatedAt:      task.now,
-	}); err != nil {
-		task.usecase.logf("sync running status persist failed region=%s error=%v", task.source.Region, err)
+	})
+	if err == nil {
+		return false
 	}
+	if task.usecase.isInterrupted(ctx) {
+		task.usecase.logf("sync interrupted by shutdown region=%s phase=start", task.source.Region)
+		return true
+	}
+
+	duration := time.Since(task.startedAt).Milliseconds()
+	persistErr := fmt.Errorf("persist running status for region %s: %w", task.source.Region, err)
+	task.usecase.logf("sync failed region=%s phase=start duration_ms=%d error=%v", task.source.Region, duration, persistErr)
+	task.publishRegionFailure(ctx, "start", persistErr, duration)
+	task.recordFailure(task.source.Region, persistErr)
+	return true
+}
+
+// publishRegionFailure announces the region's failure in phase.
+func (task *regionSyncTask) publishRegionFailure(ctx context.Context, phase string, err error, durationMS int64) {
+	task.usecase.publishSyncEvent(ctx, masterdata.SyncUpdatedEvent{
+		Event:       "master_data_sync_progress",
+		Status:      "failed",
+		Region:      task.source.Region,
+		Phase:       phase,
+		Message:     err.Error(),
+		CurrentStep: task.step,
+		TotalSteps:  task.totalSteps,
+		DurationMS:  durationMS,
+		UpdatedAt:   time.Now().UTC(),
+	})
 }
 
 // publishLoadPhase logs and announces the load phase for the region.
@@ -1256,7 +1293,11 @@ func (task *regionSyncTask) storeRegionVersionPayload(ctx, regionCtx context.Con
 }
 
 // finishRegionSuccess publishes the success event and persists the region's
-// success status; persist failures are recorded for the job result.
+// success status; persist failures are recorded for the job result. A failed
+// success write leaves the running status current (persistRunningStatus
+// guarantees it was written), so the response cache keeps bypassing the
+// region and readers answer uncached from the new data until the next sync;
+// the old revision never keys answers computed from the new data.
 func (task *regionSyncTask) finishRegionSuccess(ctx context.Context, fileCount int) {
 	duration := time.Since(task.startedAt).Milliseconds()
 	task.usecase.logf("sync success region=%s files=%d duration_ms=%d", task.source.Region, fileCount, duration)

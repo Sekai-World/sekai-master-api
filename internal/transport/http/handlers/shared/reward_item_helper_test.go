@@ -2,6 +2,7 @@ package shared
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 )
@@ -77,9 +78,59 @@ func TestRewardItemFieldsNamesTitlesWithTheirRarity(t *testing.T) {
 			want:   nil,
 		},
 	} {
-		got := RewardItemFields(context.Background(), lookup, "jp", test.detail)
+		got, err := RewardItemFields(context.Background(), lookup, "jp", test.detail)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
 		if !reflect.DeepEqual(got, test.want) {
 			t.Fatalf("%s: expected %#v, got %#v", name, test.want, got)
 		}
+	}
+}
+
+// rewardReadLookup answers from records and fails every read of failEntity.
+func rewardReadLookup(records map[string]map[string]map[string]any, failEntity string) RecordLookup {
+	return func(_ context.Context, _ string, entity string, id string) (map[string]any, bool, error) {
+		if entity == failEntity {
+			return nil, false, errors.New("store read failed")
+		}
+		record, ok := records[entity][id]
+		return record, ok, nil
+	}
+}
+
+func TestRewardHonorExpandsTitleAndGroup(t *testing.T) {
+	records := map[string]map[string]map[string]any{
+		"honors":      {"1": {"id": 1, "groupId": 10, "name": "Title", "unused": true}, "2": {"id": 2, "groupId": 99}},
+		"honorgroups": {"10": {"id": 10, "name": "Group", "frameName": "frame"}},
+	}
+	for name, test := range map[string]struct {
+		detail     map[string]any
+		failEntity string
+		want       map[string]any
+		wantErr    bool
+	}{
+		"title with group":   {detail: map[string]any{"resourceType": "honor", "resourceId": 1}, want: map[string]any{"id": 1, "groupId": 10, "name": "Title", "group": map[string]any{"id": 10, "name": "Group", "frameName": "frame"}}},
+		"missing group":      {detail: map[string]any{"resourceType": "honor", "resourceId": 2}, want: map[string]any{"id": 2, "groupId": 99}},
+		"missing title":      {detail: map[string]any{"resourceType": "honor", "resourceId": 3}},
+		"not a title":        {detail: map[string]any{"resourceType": "jewel", "resourceId": 1}},
+		"title read error":   {detail: map[string]any{"resourceType": "honor", "resourceId": 1}, failEntity: "honors", wantErr: true},
+		"group read error":   {detail: map[string]any{"resourceType": "honor", "resourceId": 1}, failEntity: "honorgroups", wantErr: true},
+		"item without title": {detail: map[string]any{"resourceType": "honor"}},
+	} {
+		got, err := RewardHonor(context.Background(), rewardReadLookup(records, test.failEntity), "jp", test.detail)
+		if (err != nil) != test.wantErr {
+			t.Fatalf("%s: error %v, want error %t", name, err, test.wantErr)
+		}
+		if !test.wantErr && !reflect.DeepEqual(got, test.want) {
+			t.Fatalf("%s: expected %#v, got %#v", name, test.want, got)
+		}
+	}
+}
+
+func TestRewardItemFieldsReturnsReadErrors(t *testing.T) {
+	lookup := rewardReadLookup(nil, "materials")
+	if _, err := RewardItemFields(context.Background(), RewardItemRecordLookup(lookup), "jp", map[string]any{"resourceType": "material", "resourceId": 13}); err == nil {
+		t.Fatal("expected the read error")
 	}
 }

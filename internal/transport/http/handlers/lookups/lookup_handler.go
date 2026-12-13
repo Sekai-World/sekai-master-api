@@ -816,10 +816,7 @@ func (handler *LookupHandler) list(c *gin.Context, config lookupResourceConfig) 
 			records = shared.FilterRecordsByNumbers(records, recordFilters)
 		}
 		pagedRecords, pagination := shared.PaginateItems(records, page, pageSize)
-		response.JSON(c, http.StatusOK, gin.H{
-			"items":      handler.expandRecords(c.Request.Context(), region, config, pagedRecords),
-			"pagination": pagination,
-		})
+		handler.respondExpandedPage(c, region, config, pagedRecords, pagination)
 		return
 	}
 
@@ -834,31 +831,37 @@ func (handler *LookupHandler) list(c *gin.Context, config lookupResourceConfig) 
 		totalPages = (total + pageSize - 1) / pageSize
 	}
 
+	handler.respondExpandedPage(c, region, config, records, gin.H{
+		"page":        page,
+		"page_size":   pageSize,
+		"total":       total,
+		"total_pages": totalPages,
+		"has_next":    page < totalPages,
+	})
+}
+
+// respondExpandedPage answers a list page with its records expanded, or the
+// query error when an expansion read fails.
+func (handler *LookupHandler) respondExpandedPage(c *gin.Context, region string, config lookupResourceConfig, records []map[string]any, pagination any) {
+	items, err := handler.expandRecords(c.Request.Context(), region, config, records)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, config.queryErrorCode, "failed to list "+config.resourceLabel+"s")
+		return
+	}
 	response.JSON(c, http.StatusOK, gin.H{
-		"items": handler.expandRecords(c.Request.Context(), region, config, records),
-		"pagination": gin.H{
-			"page":        page,
-			"page_size":   pageSize,
-			"total":       total,
-			"total_pages": totalPages,
-			"has_next":    page < totalPages,
-		},
+		"items":      items,
+		"pagination": pagination,
 	})
 }
 
 // expandRecords expands the top-level releaseConditionId on each record of
 // the current page only, so release condition lookups stay bounded by the
 // page size even for large collections.
-func (handler *LookupHandler) expandRecords(ctx context.Context, region string, config lookupResourceConfig, records []map[string]any) []map[string]any {
+func (handler *LookupHandler) expandRecords(ctx context.Context, region string, config lookupResourceConfig, records []map[string]any) ([]map[string]any, error) {
 	if !config.expandReleaseCondition {
-		return records
+		return records, nil
 	}
-
-	expanded := make([]map[string]any, 0, len(records))
-	for _, record := range records {
-		expanded = append(expanded, shared.BuildRecordWithReleaseCondition(ctx, handler.masterDataSync, region, record))
-	}
-	return expanded
+	return shared.BuildRecordsWithReleaseCondition(ctx, handler.masterDataSync, region, records)
 }
 
 func (handler *LookupHandler) findUnitProfileByUnit(ctx context.Context, region string, unit string) (map[string]any, bool, error) {

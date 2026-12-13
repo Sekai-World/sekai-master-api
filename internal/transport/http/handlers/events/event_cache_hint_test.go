@@ -53,7 +53,9 @@ func TestIsCurrentEventReportsWhenTheCurrentEventCanChange(t *testing.T) {
 	}
 	ctx, hint := cachehint.WithHint(context.Background())
 
-	if !newReadyEventHandler(cache).isCurrentEvent(ctx, "jp", "101") {
+	isCurrent, err := newReadyEventHandler(cache).isCurrentEvent(ctx, "jp", "101")
+	requireNoError(t, err)
+	if !isCurrent {
 		t.Fatal("expected event 101 to be current")
 	}
 	if until, ok := hint.Until(); !ok || !until.Equal(closedAt.Add(time.Millisecond)) {

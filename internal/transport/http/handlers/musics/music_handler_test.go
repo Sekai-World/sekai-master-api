@@ -1038,6 +1038,30 @@ func TestMusicVocalsCharacterBatchReadError(t *testing.T) {
 	}
 }
 
+// releaseConditionFailingMusicCache fails release condition reads.
+type releaseConditionFailingMusicCache struct {
+	*musicVocalBatchCache
+}
+
+func (cache releaseConditionFailingMusicCache) GetByID(ctx context.Context, region string, entity string, id string) (map[string]any, bool, error) {
+	if entity == "releaseconditions" {
+		return nil, false, errors.New("release condition read failed")
+	}
+	return cache.musicVocalBatchCache.GetByID(ctx, region, entity, id)
+}
+
+// A failed release condition read must not answer the vocal without it.
+func TestMusicVocalsReleaseConditionReadError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cache := newMusicVocalBatchCache([]map[string]any{{"id": 1856, "musicId": 812, "releaseConditionId": 7}}, nil, nil)
+	router := gin.New()
+	router.GET("/api/v1/musics/:region/:id/vocals", newReadyMusicHandler(releaseConditionFailingMusicCache{cache}).VocalsByID)
+
+	if resp := doMusicGet(router, "/api/v1/musics/jp/812/vocals"); resp.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status 500, got %d: %s", resp.Code, resp.Body.String())
+	}
+}
+
 func TestMusicDetailMusicOriginalsReadError(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

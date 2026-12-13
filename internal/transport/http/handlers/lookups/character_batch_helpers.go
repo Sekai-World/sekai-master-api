@@ -56,7 +56,7 @@ func parseCharacterBatchRequest(c *gin.Context, limit int, requiredMessage strin
 	return region, ids, true
 }
 
-func loadCharacterBatchItems[T any](handler *LookupHandler, ctx context.Context, region string, entity string, ids []int64, build func(int64, map[string]any) (T, bool)) ([]T, []int64, error) {
+func loadCharacterBatchItems[T any](handler *LookupHandler, ctx context.Context, region string, entity string, ids []int64, build func(int64, map[string]any) (T, bool, error)) ([]T, []int64, error) {
 	items := make([]T, 0, len(ids))
 	missingIDs := make([]int64, 0)
 	for _, id := range ids {
@@ -69,7 +69,10 @@ func loadCharacterBatchItems[T any](handler *LookupHandler, ctx context.Context,
 			continue
 		}
 
-		item, ok := build(id, record)
+		item, ok, err := build(id, record)
+		if err != nil {
+			return nil, nil, err
+		}
 		if !ok {
 			missingIDs = append(missingIDs, id)
 			continue

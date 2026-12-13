@@ -11,7 +11,7 @@ func findVirtualLivePamphlet(
 	masterDataSync *usecase.MasterDataSyncUsecase,
 	region string,
 	virtualLiveID string,
-) map[string]any {
+) (map[string]any, error) {
 	return findVirtualLiveRelatedRecord(ctx, masterDataSync, region, "virtuallivepamphlets", virtualLiveID)
 }
 
@@ -20,7 +20,7 @@ func findVirtualLiveTicket(
 	masterDataSync *usecase.MasterDataSyncUsecase,
 	region string,
 	virtualLiveID string,
-) map[string]any {
+) (map[string]any, error) {
 	return findVirtualLiveRelatedRecord(ctx, masterDataSync, region, "virtuallivetickets", virtualLiveID)
 }
 
@@ -30,14 +30,14 @@ func findVirtualLiveRelatedRecord(
 	region string,
 	entity string,
 	virtualLiveID string,
-) map[string]any {
+) (map[string]any, error) {
 	if masterDataSync == nil || virtualLiveID == "" {
-		return nil
+		return nil, nil
 	}
 
 	matches, err := masterDataSync.ListByIndex(ctx, region, entity, "virtualLiveId", [][]any{{virtualLiveID}})
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
 	for _, record := range matches[0] {
@@ -50,8 +50,8 @@ func findVirtualLiveRelatedRecord(
 			pamphlet[key] = value
 		}
 
-		return pamphlet
+		return pamphlet, nil
 	}
 
-	return nil
+	return nil, nil
 }
