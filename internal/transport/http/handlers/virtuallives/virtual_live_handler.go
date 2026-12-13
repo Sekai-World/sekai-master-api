@@ -18,14 +18,6 @@ type VirtualLiveHandler struct {
 	masterDataSync *usecase.MasterDataSyncUsecase
 }
 
-type virtualLiveRelatedData struct {
-	preloaded bool
-	groups    map[string]map[string]any
-	vocals    map[string]map[string]any
-	pamphlets map[string]map[string]any
-	tickets   map[string]map[string]any
-}
-
 var sortableVirtualLiveFields = []string{
 	"id",
 	"name",
@@ -77,7 +69,13 @@ func (handler *VirtualLiveHandler) ByID(c *gin.Context) {
 		return
 	}
 
-	response.JSON(c, http.StatusOK, handler.buildVirtualLiveObject(c.Request.Context(), region, record))
+	result, err := handler.buildVirtualLiveObject(c.Request.Context(), region, record)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "VIRTUAL_LIVE_QUERY_ERROR", "failed to query virtual live")
+		return
+	}
+
+	response.JSON(c, http.StatusOK, result)
 }
 
 // ItemsByID godoc
@@ -425,7 +423,7 @@ func (handler *VirtualLiveHandler) buildVirtualLiveList(ctx context.Context, reg
 	for _, record := range records {
 		item := buildVirtualLiveListItem(record)
 		if group, ok := groups.Record("virtuallivegroups", shared.NormalizeAnyID(record["virtualLiveGroupId"])); ok {
-			item["virtualLiveGroup"] = pickVirtualLiveFields(group, []string{
+			item["virtualLiveGroup"] = shared.PickFields(group, []string{
 				"id", "name", "assetbundleName", "virtualLiveGroupType",
 			})
 		}
@@ -452,18 +450,13 @@ func buildVirtualLiveListItem(record map[string]any) map[string]any {
 	return item
 }
 
-func (handler *VirtualLiveHandler) buildVirtualLiveObject(ctx context.Context, region string, record map[string]any) map[string]any {
-	return handler.buildVirtualLiveWithRelated(ctx, region, record, virtualLiveRelatedData{})
-}
-
-func (handler *VirtualLiveHandler) buildVirtualLiveWithRelated(
-	ctx context.Context,
-	region string,
-	record map[string]any,
-	related virtualLiveRelatedData,
-) map[string]any {
+// buildVirtualLiveObject returns the virtual live with its rewards, group,
+// screen MV vocal, pamphlet and ticket expanded. Missing related records are
+// null; a read error is returned, so the response never drops a part it could
+// not read.
+func (handler *VirtualLiveHandler) buildVirtualLiveObject(ctx context.Context, region string, record map[string]any) (map[string]any, error) {
 	if record == nil {
-		return map[string]any{}
+		return map[string]any{}, nil
 	}
 
 	result := make(map[string]any, len(record)+4)
@@ -474,171 +467,91 @@ func (handler *VirtualLiveHandler) buildVirtualLiveWithRelated(
 		result[key] = value
 	}
 
-	resourceBoxes := handler.loadRewardResourceBoxes(ctx, region, virtualLiveRewardRecords(record))
-	var lookup shared.RecordLookup
-	if handler != nil && handler.masterDataSync != nil {
-		lookup = handler.prefetchRewardDetailRecords(ctx, region, resourceBoxes)
+	if err := handler.addVirtualLiveRewards(ctx, region, record, result); err != nil {
+		return nil, err
 	}
+	if err := handler.addVirtualLiveRelations(ctx, region, record, result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// addVirtualLiveRewards sets the expanded reward fields the record has.
+func (handler *VirtualLiveHandler) addVirtualLiveRewards(ctx context.Context, region string, record map[string]any, result map[string]any) error {
+	resourceBoxes, err := handler.loadRewardResourceBoxes(ctx, region, virtualLiveRewardRecords(record))
+	if err != nil {
+		return err
+	}
+	rewardContext := virtualLiveRewardContext{region: region, resourceBoxes: resourceBoxes}
+	if handler.masterDataSync != nil {
+		rewardContext.lookup = handler.prefetchRewardDetailRecords(ctx, region, resourceBoxes)
+	}
+
 	if rawRewards, hasRewards := record["virtualLiveRewards"]; hasRewards {
-		result["virtualLiveRewards"] = buildVirtualLiveRewards(ctx, lookup, region, rawRewards, virtualLiveRewardPurpose, resourceBoxes)
+		if result["virtualLiveRewards"], err = rewardContext.buildVirtualLiveRewards(ctx, rawRewards, virtualLiveRewardPurpose); err != nil {
+			return err
+		}
 	}
 	if rawRewards, ok := record["virtualLiveTotalCheerPointRewards"].([]any); ok {
-		result["virtualLiveTotalCheerPointRewards"] = buildVirtualLiveRewards(ctx, lookup, region, rawRewards, virtualLiveTotalCheerPointRewardPurpose, resourceBoxes)
+		if result["virtualLiveTotalCheerPointRewards"], err = rewardContext.buildVirtualLiveRewards(ctx, rawRewards, virtualLiveTotalCheerPointRewardPurpose); err != nil {
+			return err
+		}
 	}
 	if surplus, ok := record["virtualLiveTotalCheerPointSurplusReward"].(map[string]any); ok {
-		result["virtualLiveTotalCheerPointSurplusReward"] = buildVirtualLiveReward(ctx, lookup, region, surplus, virtualLiveTotalCheerPointSurplusRewardPurpose, resourceBoxes)
+		if result["virtualLiveTotalCheerPointSurplusReward"], err = rewardContext.buildVirtualLiveReward(ctx, surplus, virtualLiveTotalCheerPointSurplusRewardPurpose); err != nil {
+			return err
+		}
 	}
 	if cost, ok := record["virtualLiveVirtualItemOverrideCost"].(map[string]any); ok {
-		result["virtualLiveVirtualItemOverrideCost"] = buildVirtualItemOverrideCost(ctx, lookup, region, cost)
-	}
-
-	if rawVirtualLiveGroupID, hasVirtualLiveGroupID := record["virtualLiveGroupId"]; hasVirtualLiveGroupID {
-		delete(result, "virtualLiveGroupId")
-
-		virtualLiveGroupLookupID := shared.NormalizeAnyID(rawVirtualLiveGroupID)
-		if virtualLiveGroupLookupID == "" {
-			result["virtualLiveGroup"] = nil
-		} else if related.preloaded {
-			result["virtualLiveGroup"] = related.groups[virtualLiveGroupLookupID]
-		} else {
-			result["virtualLiveGroup"] = handler.loadVirtualLiveGroup(ctx, region, virtualLiveGroupLookupID)
+		if result["virtualLiveVirtualItemOverrideCost"], err = rewardContext.buildVirtualItemOverrideCost(ctx, cost); err != nil {
+			return err
 		}
 	}
-	if rawScreenMvMusicVocalID, hasScreenMvMusicVocalID := record["screenMvMusicVocalId"]; hasScreenMvMusicVocalID {
-		delete(result, "screenMvMusicVocalId")
-
-		screenMvMusicVocalLookupID := shared.NormalizeAnyID(rawScreenMvMusicVocalID)
-		if screenMvMusicVocalLookupID == "" {
-			result["screenMvMusicVocal"] = nil
-		} else if related.preloaded {
-			result["screenMvMusicVocal"] = related.vocals[screenMvMusicVocalLookupID]
-		} else {
-			result["screenMvMusicVocal"] = handler.loadScreenMvMusicVocal(ctx, region, screenMvMusicVocalLookupID)
-		}
-	}
-	virtualLiveID := shared.NormalizeAnyID(record["id"])
-	if related.preloaded {
-		result["pamphlet"] = related.pamphlets[virtualLiveID]
-		result["ticket"] = related.tickets[virtualLiveID]
-	} else {
-		result["pamphlet"] = findVirtualLivePamphlet(ctx, handler.masterDataSync, region, virtualLiveID)
-		result["ticket"] = findVirtualLiveTicket(ctx, handler.masterDataSync, region, virtualLiveID)
-	}
-
-	return result
+	return nil
 }
 
-func (handler *VirtualLiveHandler) preloadVirtualLiveRelatedData(
-	ctx context.Context,
-	region string,
-	records []map[string]any,
-) virtualLiveRelatedData {
-	related := virtualLiveRelatedData{
-		preloaded: true,
-		groups:    map[string]map[string]any{},
-		vocals:    map[string]map[string]any{},
-		pamphlets: map[string]map[string]any{},
-		tickets:   map[string]map[string]any{},
-	}
-	if handler == nil || handler.masterDataSync == nil || len(records) == 0 {
-		return related
-	}
-
-	virtualLiveIDs := map[string]struct{}{}
-	groupIDs := map[string]struct{}{}
-	vocalIDs := map[string]struct{}{}
-	for _, record := range records {
-		virtualLiveID := shared.NormalizeAnyID(record["id"])
-		if virtualLiveID != "" {
-			virtualLiveIDs[virtualLiveID] = struct{}{}
-		}
-		if groupID := shared.NormalizeAnyID(record["virtualLiveGroupId"]); groupID != "" {
-			groupIDs[groupID] = struct{}{}
-		}
-		if vocalID := shared.NormalizeAnyID(record["screenMvMusicVocalId"]); vocalID != "" {
-			vocalIDs[vocalID] = struct{}{}
-		}
-	}
-
-	for groupID := range groupIDs {
-		if group := handler.loadVirtualLiveGroup(ctx, region, groupID); group != nil {
-			related.groups[groupID] = group
-		}
-	}
-	for vocalID := range vocalIDs {
-		if vocal := handler.loadScreenMvMusicVocal(ctx, region, vocalID); vocal != nil {
-			related.vocals[vocalID] = vocal
-		}
-	}
-	for virtualLiveID, pamphlet := range handler.loadVirtualLiveRelatedEntityMap(ctx, region, "virtuallivepamphlets", virtualLiveIDs) {
-		related.pamphlets[virtualLiveID] = pamphlet
-	}
-	for virtualLiveID, ticket := range handler.loadVirtualLiveRelatedEntityMap(ctx, region, "virtuallivetickets", virtualLiveIDs) {
-		related.tickets[virtualLiveID] = ticket
-	}
-
-	return related
-}
-
-func (handler *VirtualLiveHandler) loadVirtualLiveGroup(ctx context.Context, region string, groupID string) map[string]any {
-	if handler == nil || handler.masterDataSync == nil || groupID == "" {
-		return nil
-	}
-
-	virtualLiveGroup, found, err := handler.masterDataSync.GetByID(ctx, region, "virtuallivegroups", groupID)
-	if err != nil || !found {
-		return nil
-	}
-
-	return virtualLiveGroup
-}
-
-func (handler *VirtualLiveHandler) loadScreenMvMusicVocal(ctx context.Context, region string, vocalID string) map[string]any {
-	if handler == nil || handler.masterDataSync == nil || vocalID == "" {
-		return nil
-	}
-
-	screenMvMusicVocal, found, err := handler.masterDataSync.GetByID(ctx, region, "musicvocals", vocalID)
-	if err != nil || !found {
-		return nil
-	}
-
-	return screenMvMusicVocal
-}
-
-func (handler *VirtualLiveHandler) loadVirtualLiveRelatedEntityMap(
-	ctx context.Context,
-	region string,
-	entity string,
-	virtualLiveIDs map[string]struct{},
-) map[string]map[string]any {
-	items := map[string]map[string]any{}
-	if handler == nil || handler.masterDataSync == nil || len(virtualLiveIDs) == 0 {
-		return items
-	}
-
-	records, err := handler.masterDataSync.ListAll(ctx, region, entity)
-	if err != nil {
-		return items
-	}
-
-	for _, record := range records {
-		virtualLiveID := shared.NormalizeAnyID(record["virtualLiveId"])
-		if _, ok := virtualLiveIDs[virtualLiveID]; !ok {
+// addVirtualLiveRelations replaces the group and screen MV vocal IDs with
+// their records, and sets the pamphlet and ticket.
+func (handler *VirtualLiveHandler) addVirtualLiveRelations(ctx context.Context, region string, record map[string]any, result map[string]any) error {
+	for _, relation := range []struct{ idField, field, entity string }{
+		{idField: "virtualLiveGroupId", field: "virtualLiveGroup", entity: "virtuallivegroups"},
+		{idField: "screenMvMusicVocalId", field: "screenMvMusicVocal", entity: "musicvocals"},
+	} {
+		rawID, hasID := record[relation.idField]
+		if !hasID {
 			continue
 		}
-
-		item := make(map[string]any, len(record))
-		for key, value := range record {
-			if key == "virtualLiveId" {
-				continue
-			}
-			item[key] = value
+		delete(result, relation.idField)
+		related, err := handler.loadRelatedRecord(ctx, region, relation.entity, shared.NormalizeAnyID(rawID))
+		if err != nil {
+			return err
 		}
-		items[virtualLiveID] = item
+		result[relation.field] = related
 	}
 
-	return items
+	virtualLiveID := shared.NormalizeAnyID(record["id"])
+	var err error
+	if result["pamphlet"], err = findVirtualLivePamphlet(ctx, handler.masterDataSync, region, virtualLiveID); err != nil {
+		return err
+	}
+	if result["ticket"], err = findVirtualLiveTicket(ctx, handler.masterDataSync, region, virtualLiveID); err != nil {
+		return err
+	}
+	return nil
+}
+
+// loadRelatedRecord returns the entity's record with id, or nil when the ID is
+// empty or the record is missing.
+func (handler *VirtualLiveHandler) loadRelatedRecord(ctx context.Context, region string, entity string, id string) (map[string]any, error) {
+	if handler == nil || handler.masterDataSync == nil || id == "" {
+		return nil, nil
+	}
+
+	related, found, err := handler.masterDataSync.GetByID(ctx, region, entity, id)
+	if err != nil || !found {
+		return nil, err
+	}
+	return related, nil
 }
 
 func (handler *VirtualLiveHandler) respondVirtualLiveArrayField(c *gin.Context, field string, description string) {

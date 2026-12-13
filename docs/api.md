@@ -179,6 +179,24 @@ Gacha list requests support the optional `ongoing` boolean. When `ongoing=true`,
 
 Event honor bonuses are returned as a typed `items` envelope filtered to the requested event and sorted by ascending `id`. Each item exposes only `id`, `eventId`, `honorId`, `leaderGameCharacterId`, and `bonusRate`, with same-region lightweight `honor`, `honor.group`, and `leaderGameCharacterUnit` associations when present. This endpoint accepts no query parameters.
 
+### Store Read Errors
+
+A public `GET` answers `200` only when every store read its answer needs
+succeeded. A failed read, including one cut short by a cancelled request,
+returns the endpoint's query error (`500`, for example `EVENT_QUERY_ERROR`,
+`CARD_QUERY_ERROR`, `VIRTUAL_LIVE_QUERY_ERROR`), never a `200` with a field or
+item silently missing: the response cache and the edge cache would keep such
+an answer. A related record that does not exist keeps its documented
+treatment (the field is `null` or omitted, the item skipped). This covers the
+enrichment reads too: release conditions, event units, banner characters and
+virtual lives, deck bonus characters, the current-event flag, ranking and
+virtual live reward boxes with their titles and items, every part of the card
+detail and card events, virtual live groups, vocals, pamphlets and tickets,
+and Character2D display names. `GET /api/v1/versions` answers
+`500 VERSION_QUERY_ERROR` when any configured region's version cannot be read,
+instead of leaving the region out; a region without a stored or complete
+version is still left out.
+
 ## Caching Headers
 
 With `EDGE_CACHE_ENABLED=true` (default `false`), responses carry headers that

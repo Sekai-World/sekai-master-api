@@ -1593,6 +1593,52 @@ func TestSyncAllRateLimitFailsWhenStoredDataIsNotThePreviousSuccess(t *testing.T
 	}
 }
 
+// runningSaveFailingStatusStore fails saving the running status of one region.
+type runningSaveFailingStatusStore struct {
+	*fakeSyncStatusStore
+	failRegion string
+}
+
+func (store *runningSaveFailingStatusStore) Save(ctx context.Context, status masterdata.SyncStatus) error {
+	if status.Region == store.failRegion && strings.EqualFold(status.Status, "running") {
+		return errors.New("status store unavailable")
+	}
+	return store.fakeSyncStatusStore.Save(ctx, status)
+}
+
+// Without the running status, readers would keep caching answers under the
+// region's old revision while its data is rewritten, so a region whose running
+// status cannot be saved must not write data. Other regions sync as usual.
+func TestSyncAllFailsRegionWhenRunningStatusCannotBeSaved(t *testing.T) {
+	payload := map[string]any{"data/cards.json": []any{map[string]any{"id": 1}}}
+	loader := &fakeSyncLoader{
+		resolvedByZone: map[string]string{"jp": "jp-commit", "en": "en-commit"},
+		payloadByZone:  map[string]map[string]any{"jp": payload, "en": payload},
+	}
+	// A warm region keeps its previous status until the running status.
+	cache := &fakeSyncCache{hasRegionData: true}
+	previous := masterdata.SyncStatus{Region: "jp", Status: "success", SourceCommit: "jp-previous", UpdatedAt: time.Now().UTC().Add(-time.Hour)}
+	statusStore := &runningSaveFailingStatusStore{fakeSyncStatusStore: newFakeSyncStatusStore([]masterdata.SyncStatus{previous}), failRegion: "jp"}
+	publisher := &fakeSyncEventPublisher{}
+	usecase := NewMasterDataSyncUsecase([]masterdata.Source{{Region: "jp"}, {Region: "en"}}, loader, cache, statusStore, publisher, 1)
+
+	if err := usecase.SyncAll(context.Background()); err == nil {
+		t.Fatal("expected the region failure to fail the job")
+	}
+	if cache.storeCalls != 1 {
+		t.Fatalf("expected only en to write data, got %d store calls", cache.storeCalls)
+	}
+	if latest, _ := statusStore.latest("jp"); latest.Status != "success" || latest.SourceCommit != "jp-previous" {
+		t.Fatalf("expected jp to keep its previous success status, got %#v", latest)
+	}
+	if latest, _ := statusStore.latest("en"); !strings.EqualFold(latest.Status, "success") {
+		t.Fatalf("expected en to succeed, got %#v", latest)
+	}
+	if events := publisher.listEvents(); !containsSyncProgressEvent(events, "jp", "failed", "start", "persist running status for region jp: status store unavailable") {
+		t.Fatalf("expected a start failed event for jp, got %v", events)
+	}
+}
+
 func TestSyncAllRateLimitFallbackKeepsStoredDataAndResavesPreviousSuccess(t *testing.T) {
 	source := masterdata.Source{Region: "jp", Owner: "owner", Repo: "repo", Ref: "main", Path: "data"}
 	previousStatus := masterdata.SyncStatus{

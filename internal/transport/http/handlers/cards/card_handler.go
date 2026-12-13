@@ -2,6 +2,7 @@ package cards
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -305,15 +306,10 @@ func (handler *CardHandler) EpisodesByID(c *gin.Context) {
 		return
 	}
 
-	records, err := handler.listRecordsByField(c.Request.Context(), region, "cardepisodes", "cardId", id)
+	items, err := handler.buildCardDetailEpisodes(c.Request.Context(), region, id)
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to query card episodes")
 		return
-	}
-
-	items := make([]map[string]any, 0, len(records))
-	for _, record := range records {
-		items = append(items, shared.BuildRecordWithReleaseCondition(c.Request.Context(), handler.masterDataSync, region, record))
 	}
 
 	response.JSON(c, http.StatusOK, gin.H{
@@ -359,47 +355,14 @@ func (handler *CardHandler) EventsByID(c *gin.Context) {
 		return
 	}
 
-	records, err := handler.listRecordsByField(c.Request.Context(), region, "eventcards", "cardId", id)
-	if err != nil {
-		response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to query card events")
-		return
-	}
-
-	bonusData, err := handler.loadCardEventBonusData(c.Request.Context(), region, records)
-	if err != nil {
+	items, err := handler.buildCardDetailEvents(c.Request.Context(), region, id, cardRecord)
+	if errors.Is(err, errCardEventBonusQuery) {
 		response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to query card event bonuses")
 		return
 	}
-
-	items := make([]map[string]any, 0, len(records))
-	for _, record := range records {
-		item := shared.BuildRecordWithReleaseCondition(c.Request.Context(), handler.masterDataSync, region, record)
-
-		eventID := shared.NormalizeAnyID(record["eventId"])
-		if eventID != "" {
-			eventRecord, found, err := handler.masterDataSync.GetByID(c.Request.Context(), region, "events", eventID)
-			if err == nil && found {
-				eventSummary := make(map[string]any, 7)
-				for _, key := range []string{"id", "name", "eventType", "assetbundleName", "startAt", "aggregateAt", "closedAt"} {
-					if value, ok := eventRecord[key]; ok {
-						eventSummary[key] = value
-					}
-				}
-				item["event"] = eventSummary
-			}
-
-			bonusMin, bonusMax, ok, err := handler.buildCardEventBonusRange(eventID, cardRecord, record, bonusData)
-			if err != nil {
-				response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to query card event bonuses")
-				return
-			}
-			if ok {
-				item["finalBonusRateMin"] = normalizeBonusRateValue(bonusMin)
-				item["finalBonusRateMax"] = normalizeBonusRateValue(bonusMax)
-			}
-		}
-
-		items = append(items, item)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to query card events")
+		return
 	}
 
 	response.JSON(c, http.StatusOK, gin.H{
@@ -1434,15 +1397,27 @@ func (handler *CardHandler) DetailByID(c *gin.Context) {
 
 	cardParams, err := handler.buildCardParams(ctx, region, id, card)
 	if err != nil {
-		logging.FromContext(ctx).Warnw("card detail params error", "component", "card-handler", "region", region, "card_id", id, "error", err)
-		cardParams = nil
+		response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to query card params")
+		return
 	}
 
-	episodes := handler.buildCardDetailEpisodes(ctx, region, id)
-
-	events := handler.buildCardDetailEvents(ctx, region, id, card)
-
-	gachas := handler.buildCardDetailGachas(ctx, region, id)
+	// Every part is required: a part that cannot be read fails the detail
+	// instead of answering (and caching) it without that part.
+	episodes, err := handler.buildCardDetailEpisodes(ctx, region, id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to query card episodes")
+		return
+	}
+	events, err := handler.buildCardDetailEvents(ctx, region, id, card)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to query card events")
+		return
+	}
+	gachas, err := handler.cardPickupGachas(ctx, region, id)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to query card gachas")
+		return
+	}
 
 	response.JSON(c, http.StatusOK, gin.H{
 		"card":     cardBase,
@@ -1453,59 +1428,78 @@ func (handler *CardHandler) DetailByID(c *gin.Context) {
 	})
 }
 
-func (handler *CardHandler) buildCardDetailEpisodes(ctx context.Context, region string, id string) []map[string]any {
+// buildCardDetailEpisodes returns the card's episodes with their release
+// conditions expanded.
+func (handler *CardHandler) buildCardDetailEpisodes(ctx context.Context, region string, id string) ([]map[string]any, error) {
 	records, err := handler.listRecordsByField(ctx, region, "cardepisodes", "cardId", id)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-
-	items := make([]map[string]any, 0, len(records))
-	for _, record := range records {
-		items = append(items, shared.BuildRecordWithReleaseCondition(ctx, handler.masterDataSync, region, record))
-	}
-	return items
+	return shared.BuildRecordsWithReleaseCondition(ctx, handler.masterDataSync, region, records)
 }
 
-func (handler *CardHandler) buildCardDetailEvents(ctx context.Context, region string, id string, card map[string]any) []map[string]any {
+// errCardEventBonusQuery marks a card event list failure in its bonus reads.
+var errCardEventBonusQuery = errors.New("query card event bonuses")
+
+// buildCardDetailEvents returns the card's event rows, each with its event's
+// summary and the card's bonus range in that event. A missing event leaves
+// the summary out; a read error fails the whole list.
+func (handler *CardHandler) buildCardDetailEvents(ctx context.Context, region string, id string, card map[string]any) ([]map[string]any, error) {
 	records, err := handler.listRecordsByField(ctx, region, "eventcards", "cardId", id)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
-	// Matching the previous per-row tolerance: when the bonus collections
-	// cannot be read, the bonus fields are omitted from every row.
-	bonusData, bonusErr := handler.loadCardEventBonusData(ctx, region, records)
-	if bonusErr != nil {
-		bonusData = cardEventBonusData{}
+	bonusData, err := handler.loadCardEventBonusData(ctx, region, records)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errCardEventBonusQuery, err)
 	}
 
 	items := make([]map[string]any, 0, len(records))
 	for _, record := range records {
-		item := shared.BuildRecordWithReleaseCondition(ctx, handler.masterDataSync, region, record)
-
-		eventID := shared.NormalizeAnyID(record["eventId"])
-		if eventID != "" {
-			eventRecord, found, err := handler.masterDataSync.GetByID(ctx, region, "events", eventID)
-			if err == nil && found {
-				eventSummary := make(map[string]any, 7)
-				for _, key := range []string{"id", "name", "eventType", "assetbundleName", "startAt", "aggregateAt", "closedAt"} {
-					if value, ok := eventRecord[key]; ok {
-						eventSummary[key] = value
-					}
-				}
-				item["event"] = eventSummary
-			}
-
-			bonusMin, bonusMax, ok, err := handler.buildCardEventBonusRange(eventID, card, record, bonusData)
-			if err == nil && ok {
-				item["finalBonusRateMin"] = normalizeBonusRateValue(bonusMin)
-				item["finalBonusRateMax"] = normalizeBonusRateValue(bonusMax)
-			}
+		item, err := handler.buildCardEventItem(ctx, region, card, record, bonusData)
+		if err != nil {
+			return nil, err
 		}
-
 		items = append(items, item)
 	}
-	return items
+	return items, nil
+}
+
+func (handler *CardHandler) buildCardEventItem(ctx context.Context, region string, card map[string]any, record map[string]any, bonusData cardEventBonusData) (map[string]any, error) {
+	item, err := shared.BuildRecordWithReleaseConditionResult(ctx, handler.masterDataSync, region, record)
+	if err != nil {
+		return nil, err
+	}
+
+	eventID := shared.NormalizeAnyID(record["eventId"])
+	if eventID == "" {
+		return item, nil
+	}
+
+	eventRecord, found, err := handler.masterDataSync.GetByID(ctx, region, "events", eventID)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		eventSummary := make(map[string]any, 7)
+		for _, key := range []string{"id", "name", "eventType", "assetbundleName", "startAt", "aggregateAt", "closedAt"} {
+			if value, ok := eventRecord[key]; ok {
+				eventSummary[key] = value
+			}
+		}
+		item["event"] = eventSummary
+	}
+
+	bonusMin, bonusMax, ok, err := handler.buildCardEventBonusRange(eventID, card, record, bonusData)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errCardEventBonusQuery, err)
+	}
+	if ok {
+		item["finalBonusRateMin"] = normalizeBonusRateValue(bonusMin)
+		item["finalBonusRateMax"] = normalizeBonusRateValue(bonusMax)
+	}
+	return item, nil
 }
 
 // listRecordsByField returns entity's records whose field equals value, read
@@ -1516,14 +1510,6 @@ func (handler *CardHandler) listRecordsByField(ctx context.Context, region strin
 		return nil, err
 	}
 	return matches[0], nil
-}
-
-func (handler *CardHandler) buildCardDetailGachas(ctx context.Context, region string, id string) []map[string]any {
-	gachas, err := handler.cardPickupGachas(ctx, region, id)
-	if err != nil {
-		return nil
-	}
-	return gachas
 }
 
 // cardPickupGachas returns summaries of the gachas that pick up the card, in

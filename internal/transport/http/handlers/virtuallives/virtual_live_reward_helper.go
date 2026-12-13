@@ -58,10 +58,11 @@ func (resourceBoxes virtualLiveResourceBoxes) details() []map[string]any {
 
 // loadRewardResourceBoxes reads the boxes the rewards reference, by purpose
 // and ID, in one composite-key read. resourceboxes IDs are not unique across
-// resourceBoxPurpose, so a bare-ID lookup cannot select them.
-func (handler *VirtualLiveHandler) loadRewardResourceBoxes(ctx context.Context, region string, rewardsByPurpose map[string][]map[string]any) virtualLiveResourceBoxes {
+// resourceBoxPurpose, so a bare-ID lookup cannot select them. A missing box is
+// left out; a read error is returned.
+func (handler *VirtualLiveHandler) loadRewardResourceBoxes(ctx context.Context, region string, rewardsByPurpose map[string][]map[string]any) (virtualLiveResourceBoxes, error) {
 	if handler == nil || handler.masterDataSync == nil {
-		return nil
+		return nil, nil
 	}
 
 	type boxKey struct{ purpose, id string }
@@ -76,12 +77,12 @@ func (handler *VirtualLiveHandler) loadRewardResourceBoxes(ctx context.Context, 
 		}
 	}
 	if len(keys) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	boxes, err := handler.masterDataSync.GetByCompositeKeys(ctx, region, "resourceboxes", keys)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	resourceBoxes := virtualLiveResourceBoxes{}
 	for index, box := range boxes {
@@ -94,11 +95,12 @@ func (handler *VirtualLiveHandler) loadRewardResourceBoxes(ctx context.Context, 
 		}
 		resourceBoxes[key.purpose][key.id] = box
 	}
-	return resourceBoxes
+	return resourceBoxes, nil
 }
 
 // prefetchRewardDetailRecords reads the items and titles the boxes' details
-// name, then the titles' groups. A failed read leaves those lookups to GetByID.
+// name, then the titles' groups. A failed batch read leaves those lookups to
+// GetByID, whose errors the enrichment returns.
 func (handler *VirtualLiveHandler) prefetchRewardDetailRecords(ctx context.Context, region string, resourceBoxes virtualLiveResourceBoxes) shared.RecordLookup {
 	details := resourceBoxes.details()
 	idsByEntity := shared.RewardItemIDsByEntity(details)
@@ -121,53 +123,75 @@ func (handler *VirtualLiveHandler) prefetchRewardDetailRecords(ctx context.Conte
 	return records.Lookup
 }
 
+// virtualLiveRewardContext holds what a virtual live's reward expansion reads
+// through: the record lookup for detail items and the reward boxes.
+type virtualLiveRewardContext struct {
+	lookup        shared.RecordLookup
+	region        string
+	resourceBoxes virtualLiveResourceBoxes
+}
+
 // buildVirtualLiveRewards copies the rewards and expands each one's resource
 // box of the given purpose.
-func buildVirtualLiveRewards(ctx context.Context, lookup shared.RecordLookup, region string, rawRewards any, purpose string, resourceBoxes virtualLiveResourceBoxes) []map[string]any {
+func (rewardContext virtualLiveRewardContext) buildVirtualLiveRewards(ctx context.Context, rawRewards any, purpose string) ([]map[string]any, error) {
 	items, ok := rawRewards.([]any)
 	if !ok {
-		return []map[string]any{}
+		return []map[string]any{}, nil
 	}
 
 	rewards := make([]map[string]any, 0, len(items))
 	for _, item := range items {
-		if rewardRecord, ok := item.(map[string]any); ok {
-			rewards = append(rewards, buildVirtualLiveReward(ctx, lookup, region, rewardRecord, purpose, resourceBoxes))
+		rewardRecord, ok := item.(map[string]any)
+		if !ok {
+			continue
 		}
+		reward, err := rewardContext.buildVirtualLiveReward(ctx, rewardRecord, purpose)
+		if err != nil {
+			return nil, err
+		}
+		rewards = append(rewards, reward)
 	}
-	return rewards
+	return rewards, nil
 }
 
-func buildVirtualLiveReward(ctx context.Context, lookup shared.RecordLookup, region string, rewardRecord map[string]any, purpose string, resourceBoxes virtualLiveResourceBoxes) map[string]any {
+func (rewardContext virtualLiveRewardContext) buildVirtualLiveReward(ctx context.Context, rewardRecord map[string]any, purpose string) (map[string]any, error) {
 	reward := make(map[string]any, len(rewardRecord)+1)
 	for key, value := range rewardRecord {
 		reward[key] = value
 	}
-	if resourceBox := resolveVirtualLiveRewardResourceBox(ctx, lookup, region, rewardRecord, purpose, resourceBoxes); resourceBox != nil {
+	resourceBox, err := rewardContext.resolveResourceBox(ctx, rewardRecord, purpose)
+	if err != nil {
+		return nil, err
+	}
+	if resourceBox != nil {
 		reward["resourceBox"] = resourceBox
 	}
-	return reward
+	return reward, nil
 }
 
-// resolveVirtualLiveRewardResourceBox returns the reward's resource box of the
-// given purpose. The lookup is strict to the current region. There is no JP
-// fallback: a missing or non-matching box keeps the reward present and the
-// resourceBox absent (nil).
-func resolveVirtualLiveRewardResourceBox(ctx context.Context, lookup shared.RecordLookup, region string, reward map[string]any, purpose string, resourceBoxes virtualLiveResourceBoxes) map[string]any {
+// resolveResourceBox returns the reward's resource box of the given purpose.
+// The lookup is strict to the current region. There is no JP fallback: a
+// missing or non-matching box keeps the reward present and the resourceBox
+// absent (nil).
+func (rewardContext virtualLiveRewardContext) resolveResourceBox(ctx context.Context, reward map[string]any, purpose string) (map[string]any, error) {
 	resourceBoxID := shared.NormalizeAnyID(reward["resourceBoxId"])
 	if resourceBoxID == "" {
-		return nil
+		return nil, nil
 	}
 
-	resourceBox := resourceBoxes[purpose][resourceBoxID]
+	resourceBox := rewardContext.resourceBoxes[purpose][resourceBoxID]
 	if resourceBox == nil || !isUsableVirtualLiveRewardResourceBox(resourceBox, purpose) {
-		return nil
+		return nil, nil
 	}
 
-	result := pickVirtualLiveFields(resourceBox, []string{"id", "resourceBoxPurpose", "resourceBoxType", "details"})
+	result := shared.PickFields(resourceBox, []string{"id", "resourceBoxPurpose", "resourceBoxType", "details"})
 	details, _ := resourceBox["details"].([]any)
-	result["details"] = enrichVirtualLiveRewardResourceBoxDetails(ctx, lookup, region, details)
-	return result
+	enriched, err := rewardContext.enrichResourceBoxDetails(ctx, details)
+	if err != nil {
+		return nil, err
+	}
+	result["details"] = enriched
+	return result, nil
 }
 
 func isUsableVirtualLiveRewardResourceBox(resourceBox map[string]any, purpose string) bool {
@@ -178,7 +202,7 @@ func isUsableVirtualLiveRewardResourceBox(resourceBox map[string]any, purpose st
 	return ok && len(details) > 0
 }
 
-func enrichVirtualLiveRewardResourceBoxDetails(ctx context.Context, lookup shared.RecordLookup, region string, details []any) []any {
+func (rewardContext virtualLiveRewardContext) enrichResourceBoxDetails(ctx context.Context, details []any) ([]any, error) {
 	items := make([]any, 0, len(details))
 	for _, item := range details {
 		detailRecord, ok := item.(map[string]any)
@@ -187,88 +211,62 @@ func enrichVirtualLiveRewardResourceBoxDetails(ctx context.Context, lookup share
 			continue
 		}
 
-		detail := pickVirtualLiveFields(detailRecord, []string{
+		detail := shared.PickFields(detailRecord, []string{
 			"resourceType", "resourceId", "resourceLevel", "resourceQuantity", "seq",
 		})
-		if lookup != nil {
-			if honor := resolveVirtualLiveRewardHonor(ctx, lookup, region, detailRecord); honor != nil {
-				detail["honor"] = honor
-			}
-			for key, value := range shared.RewardItemFields(ctx, shared.RewardItemRecordLookup(lookup), region, detailRecord) {
-				detail[key] = value
+		if rewardContext.lookup != nil {
+			if err := addRewardDetailItem(ctx, rewardContext.lookup, rewardContext.region, detailRecord, detail); err != nil {
+				return nil, err
 			}
 		}
 		items = append(items, detail)
 	}
 
-	return items
+	return items, nil
 }
 
-func resolveVirtualLiveRewardHonor(ctx context.Context, lookup shared.RecordLookup, region string, detail map[string]any) map[string]any {
-	if shared.NormalizeComparableText(detail["resourceType"]) != "honor" {
-		return nil
+// addRewardDetailItem sets the detail's title and item display fields.
+func addRewardDetailItem(ctx context.Context, lookup shared.RecordLookup, region string, detailRecord map[string]any, detail map[string]any) error {
+	honor, err := shared.RewardHonor(ctx, lookup, region, detailRecord)
+	if err != nil {
+		return err
 	}
-
-	honorID := shared.NormalizeAnyID(detail["resourceId"])
-	if honorID == "" {
-		return nil
+	if honor != nil {
+		detail["honor"] = honor
 	}
-
-	honor, found, err := lookup(ctx, region, "honors", honorID)
-	if err != nil || !found {
-		return nil
+	fields, err := shared.RewardItemFields(ctx, shared.RewardItemRecordLookup(lookup), region, detailRecord)
+	if err != nil {
+		return err
 	}
-
-	result := pickVirtualLiveFields(honor, []string{
-		"id", "groupId", "honorRarity", "honorMissionType", "honorType", "assetbundleName", "name", "levels",
-	})
-	if groupID := shared.NormalizeAnyID(honor["groupId"]); groupID != "" {
-		if honorGroup, found, err := lookup(ctx, region, "honorgroups", groupID); err == nil && found {
-			result["group"] = pickVirtualLiveFields(honorGroup, []string{
-				"id", "name", "honorType", "backgroundAssetbundleName", "frameName",
-			})
-		}
+	for key, value := range fields {
+		detail[key] = value
 	}
-
-	return result
+	return nil
 }
 
 // buildVirtualItemOverrideCost copies a solo virtual live's cheer item cost
 // and names its cost item: costResourceName, and costResourceAssetbundleName
 // when the item's icon path depends on it.
-func buildVirtualItemOverrideCost(ctx context.Context, lookup shared.RecordLookup, region string, record map[string]any) map[string]any {
+func (rewardContext virtualLiveRewardContext) buildVirtualItemOverrideCost(ctx context.Context, record map[string]any) (map[string]any, error) {
 	cost := make(map[string]any, len(record)+2)
 	for key, value := range record {
 		cost[key] = value
 	}
-	if lookup == nil {
-		return cost
+	if rewardContext.lookup == nil {
+		return cost, nil
 	}
-	item := shared.RewardItemFields(ctx, shared.RewardItemRecordLookup(lookup), region, map[string]any{
+	item, err := shared.RewardItemFields(ctx, shared.RewardItemRecordLookup(rewardContext.lookup), rewardContext.region, map[string]any{
 		"resourceType": record["costResourceType"],
 		"resourceId":   record["costResourceId"],
 	})
+	if err != nil {
+		return nil, err
+	}
 	if name, ok := item["resourceName"]; ok {
 		cost["costResourceName"] = name
 	}
 	if bundle, ok := item["resourceAssetbundleName"]; ok {
 		cost["costResourceAssetbundleName"] = bundle
 	}
-	return cost
-}
-
-// pickVirtualLiveFields copies the listed fields record has.
-func pickVirtualLiveFields(record map[string]any, keys []string) map[string]any {
-	if record == nil {
-		return map[string]any{}
-	}
-
-	result := make(map[string]any, len(keys))
-	for _, key := range keys {
-		if value, ok := record[key]; ok {
-			result[key] = value
-		}
-	}
-
-	return result
+	return cost, nil
 }

@@ -472,12 +472,16 @@ func TestVirtualLiveRewardDetailsNameTheirItems(t *testing.T) {
 	}
 	handler := newReadyVirtualLiveHandler(cache)
 
-	details := enrichVirtualLiveRewardResourceBoxDetails(context.Background(), handler.masterDataSync.GetByID, "jp", []any{
+	rewardContext := virtualLiveRewardContext{lookup: handler.masterDataSync.GetByID, region: "jp"}
+	details, err := rewardContext.enrichResourceBoxDetails(context.Background(), []any{
 		map[string]any{"resourceType": "gacha_ticket", "resourceId": 17, "resourceQuantity": 1, "seq": 1},
 		map[string]any{"resourceType": "skill_practice_ticket", "resourceId": 2, "resourceQuantity": 3, "seq": 2},
 		map[string]any{"resourceType": "gacha_ticket", "resourceId": 99, "resourceQuantity": 1, "seq": 3},
 		map[string]any{"resourceType": "jewel", "resourceId": 17, "resourceQuantity": 100, "seq": 4},
 	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	ticket := details[0].(map[string]any)
 	if ticket["resourceName"] != "Mission Gacha Ticket" || ticket["resourceAssetbundleName"] != "mission_gacha_ticket" {

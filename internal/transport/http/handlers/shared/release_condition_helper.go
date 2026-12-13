@@ -11,14 +11,24 @@ import (
 	"sekai-master-api/internal/usecase"
 )
 
-func BuildRecordWithReleaseCondition(
+// BuildRecordsWithReleaseCondition expands releaseConditionId on every
+// record, in order. A failed condition read fails the whole expansion, so a
+// response never omits a condition it could not read.
+func BuildRecordsWithReleaseCondition(
 	ctx context.Context,
 	masterDataSync *usecase.MasterDataSyncUsecase,
 	region string,
-	record map[string]any,
-) map[string]any {
-	result, _ := BuildRecordWithReleaseConditionResult(ctx, masterDataSync, region, record)
-	return result
+	records []map[string]any,
+) ([]map[string]any, error) {
+	items := make([]map[string]any, 0, len(records))
+	for _, record := range records {
+		item, err := BuildRecordWithReleaseConditionResult(ctx, masterDataSync, region, record)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, nil
 }
 
 func BuildRecordWithReleaseConditionResult(

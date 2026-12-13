@@ -1175,7 +1175,8 @@ func TestEventRewardPreviewSelectsNumberedRanksAndFinalDegreeReward(t *testing.T
 		map[string]any{"fromRank": 1, "toRank": 1, "eventRankingRewards": []any{map[string]any{"resourceBoxId": 9001}}},
 	}
 
-	preview := handler.buildEventRewardPreview(context.Background(), "jp", ranges)
+	preview, err := handler.buildEventRewardPreview(context.Background(), "jp", ranges)
+	requireNoError(t, err)
 	if len(preview) != 4 {
 		t.Fatalf("expected #1, #100, #1000, and final degree reward ranges, got %d", len(preview))
 	}
@@ -1196,10 +1197,11 @@ func TestEventRewardPreviewSelectsNumberedRanksAndFinalDegreeReward(t *testing.T
 
 func TestEventRewardPreviewDeduplicatesTargetRange(t *testing.T) {
 	handler := newReadyEventHandler(&fakeEventHandlerCache{})
-	preview := handler.buildEventRewardPreview(context.Background(), "jp", []any{
+	preview, err := handler.buildEventRewardPreview(context.Background(), "jp", []any{
 		map[string]any{"fromRank": 1, "toRank": 100},
 		map[string]any{"fromRank": 501, "toRank": 1000},
 	})
+	requireNoError(t, err)
 	if len(preview) != 2 {
 		t.Fatalf("expected target range to be deduplicated, got %d ranges", len(preview))
 	}
@@ -1216,7 +1218,8 @@ func TestEventRankingRewardResourceBoxPrefersRegionalRecord(t *testing.T) {
 	}}
 	handler := newReadyEventHandler(cache)
 
-	resolved := handler.resolveRewardResourceBox(context.Background(), "tw", map[string]any{"resourceBoxId": 9001}, nil)
+	resolved, err := handler.resolveRewardResourceBox(context.Background(), "tw", map[string]any{"resourceBoxId": 9001}, nil)
+	requireNoError(t, err)
 	if resolved == nil || resolved["details"].([]any)[0].(map[string]any)["resourceQuantity"] != 300 {
 		t.Fatalf("expected regional resource box to win, got %v", resolved)
 	}
@@ -1235,7 +1238,8 @@ func TestEventRankingRewardResourceBoxSelectsPurposeForCollidingID(t *testing.T)
 	}
 	handler := newReadyEventHandler(cache)
 
-	resourceBox := handler.resolveRewardResourceBox(context.Background(), "jp", map[string]any{"resourceBoxId": 9001}, nil)
+	resourceBox, err := handler.resolveRewardResourceBox(context.Background(), "jp", map[string]any{"resourceBoxId": 9001}, nil)
+	requireNoError(t, err)
 	if resourceBox == nil {
 		t.Fatal("expected event ranking resource box to resolve")
 	}
@@ -1261,7 +1265,8 @@ func TestEventRankingRewardJPFallbackEnrichesHonorFromJP(t *testing.T) {
 	}}
 	handler := newReadyEventHandler(cache)
 	rewards := []any{map[string]any{"resourceBoxId": 9001}}
-	result := handler.enrichEventRankingRewards(context.Background(), "tw", rewards, nil)
+	result, err := handler.enrichEventRankingRewards(context.Background(), "tw", rewards, nil)
+	requireNoError(t, err)
 	reward := result[0].(map[string]any)
 	detail := reward["resourceBox"].(map[string]any)["details"].([]any)[0].(map[string]any)
 	honor := detail["honor"].(map[string]any)
@@ -1289,7 +1294,8 @@ func TestEventRankingRewardsMixRegionalAndJPBoxesInOneRequest(t *testing.T) {
 	}}
 	handler := newReadyEventHandler(cache)
 	rewards := []any{map[string]any{"resourceBoxId": 9001}, map[string]any{"resourceBoxId": 9002}}
-	result := handler.enrichEventRankingRewards(context.Background(), "tw", rewards, nil)
+	result, err := handler.enrichEventRankingRewards(context.Background(), "tw", rewards, nil)
+	requireNoError(t, err)
 
 	honorOf := func(position int) map[string]any {
 		t.Helper()
@@ -1329,7 +1335,8 @@ func TestEventRankingRewardFallsBackToSingleReadsWhenBatchReadFails(t *testing.T
 	statusStore := &fakeEventHandlerStatusStore{statuses: []masterdata.SyncStatus{{Region: "jp", Status: "success"}}}
 	handler := NewEventHandler(usecase.NewMasterDataSyncUsecase(nil, nil, cache, statusStore, nil, 1))
 
-	result := handler.enrichEventRankingRewards(context.Background(), "jp", []any{map[string]any{"resourceBoxId": 9001}}, nil)
+	result, err := handler.enrichEventRankingRewards(context.Background(), "jp", []any{map[string]any{"resourceBoxId": 9001}}, nil)
+	requireNoError(t, err)
 	detail := result[0].(map[string]any)["resourceBox"].(map[string]any)["details"].([]any)[0].(map[string]any)
 	if honor, ok := detail["honor"].(map[string]any); !ok || honor["assetbundleName"] != "degree_301" {
 		t.Fatalf("expected the honor through single reads after a failed batch, got %v", detail)
@@ -1350,7 +1357,8 @@ func TestEventRankingRewardDetailsNameTheirItems(t *testing.T) {
 		},
 	}}
 	handler := newReadyEventHandler(cache)
-	resourceBox := handler.resolveRewardResourceBox(context.Background(), "jp", map[string]any{"resourceBoxId": 9001}, nil)
+	resourceBox, err := handler.resolveRewardResourceBox(context.Background(), "jp", map[string]any{"resourceBoxId": 9001}, nil)
+	requireNoError(t, err)
 	if resourceBox == nil {
 		t.Fatal("expected event ranking resource box to resolve")
 	}
@@ -1378,7 +1386,8 @@ func TestEventRankingRewardDetailsNameTheirItems(t *testing.T) {
 func TestEventRankingRewardMissingResourceBoxesRemainSparse(t *testing.T) {
 	handler := newReadyEventHandler(&fakeEventHandlerCache{})
 	rewards := []any{map[string]any{"id": 701, "resourceBoxId": 9001}}
-	result := handler.enrichEventRankingRewards(context.Background(), "tw", rewards, nil)
+	result, err := handler.enrichEventRankingRewards(context.Background(), "tw", rewards, nil)
+	requireNoError(t, err)
 	reward := result[0].(map[string]any)
 	if _, exists := reward["resourceBox"]; exists {
 		t.Fatalf("expected missing resource box to remain sparse, got %v", reward)
@@ -1396,7 +1405,8 @@ func TestEventRewardPreviewFindsDegreeThroughJPFallback(t *testing.T) {
 		map[string]any{"fromRank": 1, "toRank": 100, "eventRankingRewards": []any{map[string]any{"resourceBoxId": 9001}}},
 		map[string]any{"fromRank": 1001, "toRank": 2000, "eventRankingRewards": []any{map[string]any{"resourceBoxId": 9001}}},
 	}
-	preview := handler.buildEventRewardPreview(context.Background(), "tw", ranges)
+	preview, err := handler.buildEventRewardPreview(context.Background(), "tw", ranges)
+	requireNoError(t, err)
 	if len(preview) != 2 {
 		t.Fatalf("expected JP fallback degree range in preview, got %d ranges", len(preview))
 	}
@@ -2596,5 +2606,13 @@ func assertResponseItemOrder(t *testing.T, bodyBytes []byte, expected []float64)
 		if item["id"] != want {
 			t.Fatalf("expected item %d id=%v, got %v", index, want, item["id"])
 		}
+	}
+}
+
+// requireNoError fails the test on an unexpected error.
+func requireNoError(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }

@@ -77,20 +77,23 @@ func RewardTitleRarity(record map[string]any, level any) string {
 // `resourceName`, `resourceAssetbundleName` for gacha tickets, MySekai
 // materials and tools, stamps, and virtual live archive items (their icon path
 // uses it), and `resourceRarity` for titles. It returns nil when the item type needs no lookup or its record is
-// missing.
-func RewardItemFields(ctx context.Context, lookup RewardItemRecordLookup, region string, detail map[string]any) map[string]any {
+// missing, and the read error when the record cannot be read.
+func RewardItemFields(ctx context.Context, lookup RewardItemRecordLookup, region string, detail map[string]any) (map[string]any, error) {
 	resourceType := NormalizeComparableText(detail["resourceType"])
 	entity, ok := RewardItemEntities[resourceType]
 	if !ok || lookup == nil {
-		return nil
+		return nil, nil
 	}
 	id := NormalizeAnyID(detail["resourceId"])
 	if id == "" {
-		return nil
+		return nil, nil
 	}
 	record, found, err := lookup(ctx, region, entity, id)
-	if err != nil || !found {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, nil
 	}
 
 	fields := map[string]any{}
@@ -106,9 +109,40 @@ func RewardItemFields(ctx context.Context, lookup RewardItemRecordLookup, region
 		fields["resourceRarity"] = rarity
 	}
 	if len(fields) == 0 {
-		return nil
+		return nil, nil
 	}
-	return fields
+	return fields, nil
+}
+
+// RewardHonor returns a title reward detail's title with its group, or nil
+// when the detail is not a title or the title is missing. A missing group is
+// left out; a read error is returned.
+func RewardHonor(ctx context.Context, lookup RecordLookup, region string, detail map[string]any) (map[string]any, error) {
+	if NormalizeComparableText(detail["resourceType"]) != "honor" {
+		return nil, nil
+	}
+	honorID := NormalizeAnyID(detail["resourceId"])
+	if honorID == "" {
+		return nil, nil
+	}
+	honor, found, err := lookup(ctx, region, "honors", honorID)
+	if err != nil || !found {
+		return nil, err
+	}
+
+	result := PickFields(honor, []string{"id", "groupId", "honorRarity", "honorMissionType", "honorType", "assetbundleName", "name", "levels"})
+	groupID := NormalizeAnyID(honor["groupId"])
+	if groupID == "" {
+		return result, nil
+	}
+	group, found, err := lookup(ctx, region, "honorgroups", groupID)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		result["group"] = PickFields(group, []string{"id", "name", "honorType", "backgroundAssetbundleName", "frameName"})
+	}
+	return result, nil
 }
 
 // RewardItemIDsByEntity collects, by entity, the IDs RewardItemFields looks up
@@ -125,4 +159,16 @@ func RewardItemIDsByEntity(details []map[string]any) map[string][]string {
 		}
 	}
 	return ids
+}
+
+// PickFields copies the listed fields record has; a nil record gives an
+// empty map.
+func PickFields(record map[string]any, keys []string) map[string]any {
+	result := make(map[string]any, len(keys))
+	for _, key := range keys {
+		if value, ok := record[key]; ok {
+			result[key] = value
+		}
+	}
+	return result
 }

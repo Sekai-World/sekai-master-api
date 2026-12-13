@@ -12,6 +12,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"sekai-master-api/internal/transport/http/cachehint"
 )
@@ -228,6 +232,77 @@ func TestCacheStoresOnlyCompleteOKResponses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A sync that starts or finishes while the handler runs changes the data the
+// answer was computed from, so the answer is sent but not stored under the
+// revision read before the handler ran.
+func TestCacheSkipsStoreWhenRevisionChangesDuringHandler(t *testing.T) {
+	for name, test := range map[string]struct {
+		change     func(*fakeRevisions)
+		wantResult string
+	}{
+		"new revision":   {change: func(revisions *fakeRevisions) { revisions.revision = "c1@t2" }, wantResult: "skip"},
+		"sync running":   {change: func(revisions *fakeRevisions) { revisions.ok = false }, wantResult: "skip"},
+		"revision error": {change: func(revisions *fakeRevisions) { revisions.err = errors.New("db down") }, wantResult: "error"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reader := useManualMeterReader(t)
+			store := newMemoryStore()
+			revisions := &fakeRevisions{revision: "c1@t1", ok: true}
+			router, _ := newTestRouter(t, store, revisions, func(c *gin.Context) {
+				okJSON(c)
+				revisions.mu.Lock()
+				test.change(revisions)
+				revisions.mu.Unlock()
+			})
+
+			response := get(router, "/api/v1/things/jp/list")
+			if response.Code != http.StatusOK || response.Header().Get(HeaderName) != "miss" || !strings.Contains(response.Body.String(), `"region":"jp"`) {
+				t.Fatalf("got %d X-Cache %q %q, want the handler's 200 miss", response.Code, response.Header().Get(HeaderName), response.Body.String())
+			}
+			if len(store.entries) != 0 {
+				t.Fatalf("stored %d entries, want none", len(store.entries))
+			}
+			if got := cacheResultCounts(t, reader); got["miss"] != 1 || got[test.wantResult] != 1 {
+				t.Fatalf("counted %v, want one miss and one %s", got, test.wantResult)
+			}
+		})
+	}
+}
+
+// useManualMeterReader makes caches created during the test count into the
+// returned reader.
+func useManualMeterReader(t *testing.T) *sdkmetric.ManualReader {
+	t.Helper()
+	previous := otel.GetMeterProvider()
+	reader := sdkmetric.NewManualReader()
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	t.Cleanup(func() { otel.SetMeterProvider(previous) })
+	return reader
+}
+
+// cacheResultCounts sums sekai_http_cache_requests_total by result.
+func cacheResultCounts(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
+	t.Helper()
+	var collected metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &collected); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int64{}
+	for _, scope := range collected.ScopeMetrics {
+		for _, metric := range scope.Metrics {
+			sum, ok := metric.Data.(metricdata.Sum[int64])
+			if !ok || metric.Name != "sekai_http_cache_requests_total" {
+				continue
+			}
+			for _, point := range sum.DataPoints {
+				result, _ := point.Attributes.Value(attribute.Key("result"))
+				counts[result.AsString()] += point.Value
+			}
+		}
+	}
+	return counts
 }
 
 func TestCacheBoundsTTLByReportedValidity(t *testing.T) {
