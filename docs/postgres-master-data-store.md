@@ -447,6 +447,23 @@ their response: they sort, filter or build a large list, not read a record.
 | `actionSets/{region}/list` | 45 ms | 130 ms |
 | `honorGroups/{region}/list` | 70 ms | 80 ms |
 
+Later, against the 30 ms in-cluster budget (a hit takes 2–3 ms), nine more
+routes whose server time is above, at, or near it joined the allowlist:
+
+| Route | Server time |
+|---|---|
+| `events/{region}/{id}/bonuses` | 62–72 ms |
+| `musics/{region}/list` (keyed across regions) | 40–61 ms |
+| `bondsHonors/{region}/list` | 44–58 ms |
+| `events/{region}/{id}/cards` | 26–36 ms |
+| `cards/{region}/list` | 19–36 ms |
+| `cards/{region}/{id}/detail` | 30–33 ms |
+| `musics/{region}/{id}/detail` | 24–30 ms |
+| `honors/{region}/list` | 19–25 ms |
+| `eventStories/{region}/list` | 19–25 ms |
+
+`cachedRoutes` in `internal/transport/http/public_routes.go` is the full list.
+
 Two conclusions follow:
 
 - **Caching records gains nothing.** A key lookup in PostgreSQL on the same
@@ -464,8 +481,10 @@ A response cache in the public read routes of `serve` and `standalone`:
 - **Scope.** An explicit allowlist of route patterns, starting with the table
   above. A route may join the list only if its response depends on nothing
   but its path, query, the region's stored data, the build, and time handled
-  as described below. Region-less routes such as `/versions` and availability
-  routes stay out, because they read several regions and are cheap.
+  as described below, or, for a route keyed across regions (see Key), on
+  every region's stored data and sync state too. Region-less routes such as
+  `/versions` and availability routes stay out: they have no region to key
+  by, and they are cheap.
 - **Key.** `sekai-master-api:cache:v2:` followed by a SHA-256 over:
   - the build commit (`version.Commit`), so a deploy never serves another
     build's response shape;
@@ -473,6 +492,35 @@ A response cache in the public read routes of `serve` and `standalone`:
     `updated_at`), which every completed sync changes, including skips;
   - the route pattern, the path, and the query with keys sorted and values
     kept in order.
+
+  A route that `edgeCacheRoutes` marks `AcrossRegions` reads other regions:
+  the music list (`availableRegions`, and JP decides `regionLimited`) and the
+  event detail (`availableRegions`, and reward boxes that fall back to JP).
+  The cache derives its cross-region set from that marking
+  (`crossRegionCachedRoutes`), so there is one list. Such a route is keyed by
+  every region's revision instead (`AllRegionsCacheRevision`), from the same
+  one status read: each region's latest status, `source_commit` and
+  `updated_at`, sorted by region; only a region's newest row counts. So any
+  region's completed sync, a failure, or a region's first status changes the
+  key. The cache is bypassed unless the requested region's latest status is
+  `success`, and while a configured region's latest status is `running`: the
+  answer then reads that region's store (its previous successful sync keeps
+  it serving) while the sync rewrites it. Only configured regions are
+  synced, so the `running` row of a region that is no longer configured is
+  never rewritten, nor is its store; it is keyed like any other status, so
+  it cannot disable the cache for good. A failed region is left out of
+  `availableRegions` until its next sync, but the event detail's reward boxes
+  still fall back to a failed JP's store; either way its `failed` status is
+  part of the key, and its next status changes the key.
+  - A region that keeps failing is retried on every upstream poll (the poll
+    re-syncs any region whose latest status is not `success`). Each retry
+    bypasses the two cross-region routes while it runs, then re-keys them
+    with the new `failed` status.
+  - Known window, unchanged by the cross-region key: a sync skipped because
+    the versions manifest is unchanged rebuilds missing derived data (indexes,
+    projections) while the region's status is still `success`, before it
+    writes the new status. An answer built in that window can be cached under
+    the old revision; the new status retires it.
 - **Read path.** Handlers already read every region's latest status for
   readiness (`HasSuccessfulSync`, one query, or two while the region's
   sync is running). The cache uses that read.
@@ -487,8 +535,8 @@ A response cache in the public read routes of `serve` and `standalone`:
     Headers") bound a hit as they bound a handler run. That is safe, because an entry is written only for a `200` built
     under the same successful status.
   - A miss runs the handler and records its response. A `200` no larger than
-    `CACHE_MAX_ENTRY_BYTES` is stored, after the region's revision is read
-    again. That read is bounded by 50 ms, like the store's own timeout, and
+    `CACHE_MAX_ENTRY_BYTES` is stored, after the revision the key was made
+    with (the region's, or every region's) is read again. That read is bounded by 50 ms, like the store's own timeout, and
     delays the end of the answer, and the answer to requests waiting on the
     same key, by at most that much. If the revision changed while the
     handler ran (a sync started or finished) or is no longer `success`, the

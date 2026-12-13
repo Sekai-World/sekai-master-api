@@ -71,6 +71,9 @@ type fakeRevisions struct {
 	revision string
 	ok       bool
 	err      error
+	// all and allOK answer AllRegionsCacheRevision.
+	all   string
+	allOK bool
 }
 
 func (revisions *fakeRevisions) RegionCacheRevision(_ context.Context, _ string) (string, bool, error) {
@@ -79,22 +82,36 @@ func (revisions *fakeRevisions) RegionCacheRevision(_ context.Context, _ string)
 	return revisions.revision, revisions.ok, revisions.err
 }
 
+func (revisions *fakeRevisions) AllRegionsCacheRevision(_ context.Context, _ string) (string, bool, error) {
+	revisions.mu.Lock()
+	defer revisions.mu.Unlock()
+	return revisions.all, revisions.allOK, revisions.err
+}
+
+func (revisions *fakeRevisions) update(change func(*fakeRevisions)) {
+	revisions.mu.Lock()
+	defer revisions.mu.Unlock()
+	change(revisions)
+}
+
 var testNow = time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
 
-// newTestRouter serves /api/v1/things/:region/list through the cache, and an
-// uncached /api/v1/other/:region route. The handler's behavior comes from
+// newTestRouter serves /api/v1/things/:region/list and, keyed across regions,
+// /api/v1/things/:region/cross through the cache, and an uncached
+// /api/v1/other/:region route. The handler's behavior comes from
 // respond; outer runs around the cache.
 func newTestRouter(t *testing.T, store Store, revisions RevisionSource, respond func(c *gin.Context), outer ...gin.HandlerFunc) (*gin.Engine, *atomic.Int64) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	cache, err := New(Options{
-		Store:         store,
-		Revisions:     revisions,
-		Routes:        []string{"/api/v1/things/:region/list"},
-		Build:         "test",
-		TTL:           time.Hour,
-		MaxEntryBytes: 64,
-		Now:           func() time.Time { return testNow },
+		Store:              store,
+		Revisions:          revisions,
+		Routes:             []string{"/api/v1/things/:region/list", "/api/v1/things/:region/cross"},
+		AcrossRegionRoutes: []string{"/api/v1/things/:region/cross"},
+		Build:              "test",
+		TTL:                time.Hour,
+		MaxEntryBytes:      64,
+		Now:                func() time.Time { return testNow },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -109,6 +126,7 @@ func newTestRouter(t *testing.T, store Store, revisions RevisionSource, respond 
 		respond(c)
 	}
 	v1.GET("/things/:region/list", handler)
+	v1.GET("/things/:region/cross", handler)
 	v1.GET("/other/:region", handler)
 	return router, calls
 }
@@ -168,6 +186,50 @@ func TestCacheKeysOnQueryRegionAndRevision(t *testing.T) {
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("handler ran %d times, want 3", calls.Load())
+	}
+}
+
+// A route keyed across regions follows every region's revision, not the
+// requested region's, both for the key and for the recheck after the handler.
+func TestCacheKeysAcrossRegionRoutesOnAllRegions(t *testing.T) {
+	const path = "/api/v1/things/jp/cross"
+	revisions := &fakeRevisions{revision: "c1@t1", ok: true, all: "jp=success:c1@t1", allOK: true}
+	router, _ := newTestRouter(t, newMemoryStore(), revisions, okJSON)
+	for _, step := range []struct {
+		name   string
+		change func(*fakeRevisions)
+		want   string
+	}{
+		{"first", func(*fakeRevisions) {}, "miss"},
+		{"same state", func(*fakeRevisions) {}, "hit"},
+		{"region revision alone", func(revisions *fakeRevisions) { revisions.revision = "c1@t2" }, "hit"},
+		{"another region synced", func(revisions *fakeRevisions) { revisions.all = "en=success:c2@t2,jp=success:c1@t1" }, "miss"},
+		{"same state again", func(*fakeRevisions) {}, "hit"},
+		{"another region running", func(revisions *fakeRevisions) { revisions.allOK = false }, "bypass"},
+		{"another region failed", func(revisions *fakeRevisions) {
+			revisions.all, revisions.allOK = "en=failed:c3@t3,jp=success:c1@t1", true
+		}, "miss"},
+	} {
+		revisions.update(step.change)
+		if response := get(router, path); response.Header().Get(HeaderName) != step.want {
+			t.Fatalf("%s: X-Cache = %q, want %s", step.name, response.Header().Get(HeaderName), step.want)
+		}
+	}
+
+	store := newMemoryStore()
+	revisions = &fakeRevisions{revision: "c1@t1", ok: true, all: "jp=success:c1@t1", allOK: true}
+	router, _ = newTestRouter(t, store, revisions, func(c *gin.Context) {
+		okJSON(c)
+		revisions.update(func(revisions *fakeRevisions) { revisions.all = "en=success:c2@t2,jp=success:c1@t1" })
+	})
+	if get(router, path); len(store.entries) != 0 {
+		t.Fatalf("stored %d entries after another region synced during the handler, want none", len(store.entries))
+	}
+}
+
+func TestNewRejectsAcrossRegionRouteOutsideRoutes(t *testing.T) {
+	if _, err := New(Options{Routes: []string{"/a/:region"}, AcrossRegionRoutes: []string{"/b/:region"}}); err == nil {
+		t.Fatal("expected an across-region route outside Routes to be rejected")
 	}
 }
 

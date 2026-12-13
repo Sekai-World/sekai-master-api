@@ -101,9 +101,11 @@ returns `503 REGION_DATA_NOT_READY`. Region membership is read in one store
 statement over the stored order keys of each region's `musics` entity
 (`ExistingRecordKeys`), not with one record read per region: for the page, or,
 with the filter, once for every music the filter sees, and the page's items
-reuse that read. Because these answers depend on JP's sync status, not only on
-the requested region's data, both routes must stay out of the response cache
-allowlist (`TestCachedRoutesExcludeMusicRegionAvailability`).
+reuse that read. Because the list depends on every region's sync status and
+data, not only on the requested region's, the response cache keys it by every
+region's revision and bypasses itself while any region is syncing
+(docs/postgres-master-data-store.md, "Caching"). The availability route has
+no region to key by and stays out of the response cache.
 
 Music list items always carry `vocalCharacterIds`: the distinct
 `game_character` IDs from the `characters` and `overrideCharas` of every
@@ -163,11 +165,10 @@ left out; an ID no region holds gets `[]`). They do not carry `regionLimited`.
 All of the event's music IDs are checked in one `ExistingRecordKeys` store
 statement after one sync-status read; an event without musics skips both.
 Unknown availability never fails the request; a store read error returns
-`500 EVENT_QUERY_ERROR`, as other event music reads do. The musics route stays
-out of the response cache allowlist (`TestCachedRoutesExcludeMusicRegionAvailability`).
-The cached event detail already carries cross-region `availableRegions` for the
-event, so its music availability, like that field, refreshes when the requested
-region's next completed sync changes the cache key, or at `CACHE_TTL_SECONDS`.
+`500 EVENT_QUERY_ERROR`, as other event music reads do. The musics route is
+not in the response cache allowlist. The cached event detail is keyed by every
+region's revision, like the music list, so its `availableRegions` follow any
+region's completed sync.
 
 Event list filters are optional and matched together. `id` is an exact match; `name`, `unit`, and `event_type` are case-insensitive partial matches. `unit` and `event_type` accept comma-separated multiple values, and `unit` is matched against `eventStoryUnits.unit`.
 

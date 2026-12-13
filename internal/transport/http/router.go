@@ -100,12 +100,13 @@ func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, 
 	v1.Use(edge.RouteHandlers()...)
 	if cacheStore != nil && masterDataSync != nil {
 		cache, err := responsecache.New(responsecache.Options{
-			Store:         cacheStore,
-			Revisions:     masterDataSync,
-			Routes:        cachedRoutes,
-			Build:         version.Version + "+" + version.Commit,
-			TTL:           cfg.CacheTTL,
-			MaxEntryBytes: cfg.CacheMaxEntryBytes,
+			Store:              cacheStore,
+			Revisions:          masterDataSync,
+			Routes:             cachedRoutes,
+			AcrossRegionRoutes: crossRegionCachedRoutes(),
+			Build:              version.Version + "+" + version.Commit,
+			TTL:                cfg.CacheTTL,
+			MaxEntryBytes:      cfg.CacheMaxEntryBytes,
 		})
 		if err != nil {
 			return nil, nil, err
