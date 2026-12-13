@@ -17,6 +17,7 @@ import (
 	"sekai-master-api/internal/auth"
 	"sekai-master-api/internal/config"
 	"sekai-master-api/internal/startup"
+	"sekai-master-api/internal/transport/http/edgecache"
 	adminhandlers "sekai-master-api/internal/transport/http/handlers/admin"
 	cardhandlers "sekai-master-api/internal/transport/http/handlers/cards"
 	eventhandlers "sekai-master-api/internal/transport/http/handlers/events"
@@ -53,6 +54,10 @@ func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, 
 	}
 	router.Use(httpMetrics)
 	router.Use(middleware.AccessLog())
+	// With EDGE_CACHE_ENABLED, every answer defaults to no-store, including
+	// the startup gate's and unmatched routes'; nil without it.
+	edge := newEdgeCache(cfg)
+	router.Use(edge.EngineHandlers()...)
 	router.Use(middleware.StartupGate(startupState))
 	router.Use(middleware.RecoveryLog())
 
@@ -89,6 +94,8 @@ func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, 
 	router.GET("/readyz", healthHandler.Ready)
 
 	v1 := router.Group("/api/v1")
+	// The edge cache headers wrap the response cache, so they see its hits.
+	v1.Use(edge.RouteHandlers()...)
 	if cacheStore != nil && masterDataSync != nil {
 		cache, err := responsecache.New(responsecache.Options{
 			Store:         cacheStore,
@@ -125,6 +132,20 @@ func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, 
 	}, lifecycleCtx)
 
 	return router, gitHubWebhookHandler, nil
+}
+
+// newEdgeCache returns the edge cache headers when EDGE_CACHE_ENABLED is on,
+// and nil otherwise. Extracted from NewRouter to keep its cognitive
+// complexity within budget.
+func newEdgeCache(cfg config.Config) *edgecache.Edge {
+	if !cfg.EdgeCacheEnabled {
+		return nil
+	}
+	regions := make([]string, 0, len(cfg.MasterDataSources))
+	for region := range cfg.MasterDataSources {
+		regions = append(regions, region)
+	}
+	return edgecache.New(edgecache.Options{Routes: edgeCacheRoutes, Regions: regions})
 }
 
 func isSwaggerEnabledEnv(appEnv string) bool {

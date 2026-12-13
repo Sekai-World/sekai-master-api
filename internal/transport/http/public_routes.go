@@ -3,6 +3,7 @@ package http
 import (
 	"github.com/gin-gonic/gin"
 
+	"sekai-master-api/internal/transport/http/edgecache"
 	cardhandlers "sekai-master-api/internal/transport/http/handlers/cards"
 	eventhandlers "sekai-master-api/internal/transport/http/handlers/events"
 	gachahandlers "sekai-master-api/internal/transport/http/handlers/gachas"
@@ -43,6 +44,124 @@ var cachedRoutes = []string{
 	"/api/v1/mysekaiMusicRecords/:region/filters",
 	"/api/v1/mysekaiShops/:region/list",
 	"/api/v1/stamps/:region/list",
+}
+
+// edgeCacheRoutes classifies every public GET route for the edge cache
+// headers (docs/api.md, "Caching Headers").
+// TestEdgeCacheRoutesClassifyEveryPublicGETRoute fails for a public GET route
+// that is missing here, and for an entry that is not a registered route.
+//
+// Live: answers that follow schedules (events, gachas, virtual lives, news,
+// versions) and answers that read other regions. Catalogue: everything that
+// changes only with this region's sync. Time-dependent answers in either tier
+// are also bounded by cachehint.ValidUntil.
+//
+// AcrossRegions marks the answers that read other regions' data or sync
+// state, so they are also tagged region-all (docs/api.md, "Caching
+// Headers"): every availability route and /versions (all regions), the music
+// list (availableRegions, and JP decides regionLimited), the event detail
+// (availableRegions on the event and its musics, and reward boxes that fall
+// back to JP), event musics (availableRegions), and event rewards (reward
+// boxes that fall back to JP).
+var edgeCacheRoutes = map[string]edgecache.Policy{
+	// Never: reports this pod's database and startup state.
+	"/api/v1/health": edgecache.Never,
+	// Never: identifies the serving build; a rollout must show at once.
+	"/api/v1/build-info": edgecache.Never,
+
+	"/api/v1/versions":                                             edgecache.Live.AcrossRegions(),
+	"/api/v1/versions/:region":                                     edgecache.Live,
+	"/api/v1/unitProfiles/regions/:unit/availability":              edgecache.Live.AcrossRegions(),
+	"/api/v1/unitProfiles/:region/list":                            edgecache.Catalogue,
+	"/api/v1/unitProfiles/:region/:unit/members":                   edgecache.Catalogue,
+	"/api/v1/unitProfiles/:region/:unit":                           edgecache.Catalogue,
+	"/api/v1/gameCharacterUnits/regions/:id/availability":          edgecache.Live.AcrossRegions(),
+	"/api/v1/gameCharacterUnits/:region/list":                      edgecache.Catalogue,
+	"/api/v1/gameCharacterUnits/:region/:id":                       edgecache.Catalogue,
+	"/api/v1/gameCharacters/regions/:id/availability":              edgecache.Live.AcrossRegions(),
+	"/api/v1/gameCharacters/:region/list":                          edgecache.Catalogue,
+	"/api/v1/gameCharacters/:region/:id/profile":                   edgecache.Catalogue,
+	"/api/v1/gameCharacters/:region/:id":                           edgecache.Catalogue,
+	"/api/v1/worldBlooms/:region/list":                             edgecache.Catalogue,
+	"/api/v1/character2ds/:region/batch":                           edgecache.Catalogue,
+	"/api/v1/character3ds/:region/batch":                           edgecache.Catalogue,
+	"/api/v1/unitStories/:region/list":                             edgecache.Catalogue,
+	"/api/v1/eventStories/:region/list":                            edgecache.Catalogue,
+	"/api/v1/characterProfiles/:region/list":                       edgecache.Catalogue,
+	"/api/v1/cardEpisodes/:region/list":                            edgecache.Catalogue,
+	"/api/v1/actionSets/:region/list":                              edgecache.Catalogue,
+	"/api/v1/specialStories/:region/list":                          edgecache.Catalogue,
+	"/api/v1/character2ds/:region/list":                            edgecache.Catalogue,
+	"/api/v1/mobCharacters/:region/list":                           edgecache.Catalogue,
+	"/api/v1/subGameCharacters/:region/list":                       edgecache.Catalogue,
+	"/api/v1/unitStoryEpisodeGroups/:region/list":                  edgecache.Catalogue,
+	"/api/v1/areas/:region/list":                                   edgecache.Catalogue,
+	"/api/v1/missions/:region/list":                                edgecache.Catalogue,
+	"/api/v1/missions/:region/:family/:id":                         edgecache.Catalogue,
+	"/api/v1/missions/:region/:family/":                            edgecache.Catalogue,
+	"/api/v1/characterMissionV2ParameterGroups/:region/:id/levels": edgecache.Catalogue,
+	"/api/v1/characterRanks/:region/list":                          edgecache.Catalogue,
+	"/api/v1/comics/:region/list":                                  edgecache.Catalogue,
+	"/api/v1/comics/:region/:id":                                   edgecache.Catalogue,
+	"/api/v1/mysekaiPhotoDecorations/:region/list":                 edgecache.Catalogue,
+	"/api/v1/mysekaiPhotoDecorations/:region/:id":                  edgecache.Catalogue,
+	"/api/v1/mysekaiFixtures/:region/list":                         edgecache.Catalogue,
+	"/api/v1/mysekaiFixtures/:region/filters":                      edgecache.Catalogue,
+	"/api/v1/mysekaiFixtures/:region/:id":                          edgecache.Catalogue,
+	"/api/v1/mysekaiMaterials/:region/list":                        edgecache.Catalogue,
+	"/api/v1/mysekaiMaterials/:region/:id":                         edgecache.Catalogue,
+	"/api/v1/mysekaiMusicRecords/:region/list":                     edgecache.Catalogue,
+	"/api/v1/mysekaiMusicRecords/:region/filters":                  edgecache.Catalogue,
+	"/api/v1/mysekaiShops/:region/list":                            edgecache.Catalogue,
+	"/api/v1/stamps/:region/list":                                  edgecache.Catalogue,
+	"/api/v1/honors/:region/list":                                  edgecache.Catalogue,
+	"/api/v1/honors/:region/:id":                                   edgecache.Catalogue,
+	"/api/v1/honorGroups/:region/list":                             edgecache.Catalogue,
+	"/api/v1/bondsHonors/:region/list":                             edgecache.Catalogue,
+	"/api/v1/bondsHonors/:region/:id":                              edgecache.Catalogue,
+	"/api/v1/boosts/:region/list":                                  edgecache.Catalogue,
+	"/api/v1/costume2ds/:region/list":                              edgecache.Catalogue,
+	"/api/v1/costume3ds/:region/list":                              edgecache.Catalogue,
+	"/api/v1/costume3ds/:region/:id":                               edgecache.Catalogue,
+	"/api/v1/costume3dOutfits/:region/list":                        edgecache.Catalogue,
+	"/api/v1/costume3dOutfits/:region/:id":                         edgecache.Catalogue,
+	"/api/v1/cards/regions/:id/availability":                       edgecache.Live.AcrossRegions(),
+	"/api/v1/cards/:region/batch":                                  edgecache.Catalogue,
+	"/api/v1/cards/:region/list":                                   edgecache.Catalogue,
+	"/api/v1/cards/:region/:id":                                    edgecache.Catalogue,
+	"/api/v1/cards/:region/:id/params":                             edgecache.Catalogue,
+	"/api/v1/cards/:region/:id/episodes":                           edgecache.Catalogue,
+	"/api/v1/cards/:region/:id/events":                             edgecache.Catalogue,
+	"/api/v1/cards/:region/:id/gachas":                             edgecache.Catalogue,
+	"/api/v1/cards/:region/:id/detail":                             edgecache.Catalogue,
+	"/api/v1/musics/regions/:id/availability":                      edgecache.Live.AcrossRegions(),
+	"/api/v1/musics/:region/list":                                  edgecache.Live.AcrossRegions(),
+	"/api/v1/musics/:region/:id/difficulties":                      edgecache.Catalogue,
+	"/api/v1/musics/:region/:id/vocals":                            edgecache.Catalogue,
+	"/api/v1/musics/:region/:id/detail":                            edgecache.Catalogue,
+	"/api/v1/musics/:region/:id":                                   edgecache.Catalogue,
+	"/api/v1/events/regions/:id/availability":                      edgecache.Live.AcrossRegions(),
+	"/api/v1/events/:region/current":                               edgecache.Live,
+	"/api/v1/events/:region/list":                                  edgecache.Live,
+	"/api/v1/events/:region/:id/detail":                            edgecache.Live.AcrossRegions(),
+	"/api/v1/events/:region/:id":                                   edgecache.Live,
+	"/api/v1/events/:region/:id/break-times":                       edgecache.Live,
+	"/api/v1/events/:region/:id/bonuses":                           edgecache.Live,
+	"/api/v1/events/:region/:id/honor-bonuses":                     edgecache.Live,
+	"/api/v1/events/:region/:id/cards":                             edgecache.Live,
+	"/api/v1/events/:region/:id/musics":                            edgecache.Live.AcrossRegions(),
+	"/api/v1/events/:region/:id/rewards":                           edgecache.Live.AcrossRegions(),
+	"/api/v1/game-news/:region/list":                               edgecache.Live,
+	"/api/v1/gachas/regions/:id/availability":                      edgecache.Live.AcrossRegions(),
+	"/api/v1/gachas/:region/list":                                  edgecache.Live,
+	"/api/v1/gachas/:region/:id/rate-choice-wishes":                edgecache.Live,
+	"/api/v1/gachas/:region/:id":                                   edgecache.Live,
+	"/api/v1/virtualLives/regions/:id/availability":                edgecache.Live.AcrossRegions(),
+	"/api/v1/virtualLives/:region/list":                            edgecache.Live,
+	"/api/v1/virtualLives/:region/:id/items":                       edgecache.Live,
+	"/api/v1/virtualLives/:region/:id/schedules":                   edgecache.Live,
+	"/api/v1/virtualLives/:region/:id/setlists":                    edgecache.Live,
+	"/api/v1/virtualLives/:region/:id":                             edgecache.Live,
 }
 
 func registerPublicRoutes(

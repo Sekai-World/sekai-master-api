@@ -1,6 +1,7 @@
 package gamenews
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"math/big"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"sekai-master-api/internal/transport/http/cachehint"
 	"sekai-master-api/internal/transport/http/handlers/shared"
 	"sekai-master-api/internal/transport/http/response"
 	"sekai-master-api/internal/usecase"
@@ -67,7 +69,7 @@ func (handler *GameNewsHandler) List(c *gin.Context) {
 	}
 	records = normalizeGameNewsRecords(records)
 	if !includeAll {
-		records = filterCurrentGameNews(records, time.Now().UTC())
+		records = filterCurrentGameNews(c.Request.Context(), records, time.Now().UTC())
 	}
 
 	response.JSON(c, http.StatusOK, gin.H{"items": records})
@@ -88,39 +90,65 @@ func parseIncludeAll(c *gin.Context) (bool, bool) {
 	return parsed, true
 }
 
-func filterCurrentGameNews(records []map[string]any, now time.Time) []map[string]any {
+// filterCurrentGameNews keeps the news whose startAt..endAt window contains
+// now, and tells the caches when that set next changes: when a future item
+// starts or a kept item ends.
+func filterCurrentGameNews(ctx context.Context, records []map[string]any, now time.Time) []map[string]any {
 	nowMillis := now.UTC().UnixMilli()
+	nextChange := int64(0)
 	filtered := make([]map[string]any, 0, len(records))
 	for _, record := range records {
-		if !isCurrentGameNewsRecord(record, nowMillis) {
-			continue
+		current, change := currentGameNewsRecord(record, nowMillis)
+		if change > 0 && (nextChange == 0 || change < nextChange) {
+			nextChange = change
 		}
-		filtered = append(filtered, record)
+		if current {
+			filtered = append(filtered, record)
+		}
+	}
+	if nextChange > 0 {
+		cachehint.ValidUntil(ctx, time.UnixMilli(nextChange))
 	}
 
 	return filtered
 }
 
-func isCurrentGameNewsRecord(record map[string]any, nowMillis int64) bool {
+// currentGameNewsRecord reports whether record is current at nowMillis
+// (startAt <= now < endAt; no endAt means it never ends), and the moment that
+// answer changes, or 0 when it never does.
+func currentGameNewsRecord(record map[string]any, nowMillis int64) (bool, int64) {
 	startAt, exists := record["startAt"]
 	if !exists {
-		return false
+		return false, 0
 	}
 	startMillis, ok := parseGameNewsTimestamp(startAt)
-	if !ok || startMillis > nowMillis {
-		return false
+	if !ok {
+		return false, 0
 	}
 
 	endAt, exists := record["endAt"]
-	if !exists || endAt == nil {
-		return true
+	hasEnd := exists && endAt != nil
+	endMillis := int64(0)
+	if hasEnd {
+		endMillis, ok = parseGameNewsTimestamp(endAt)
+		if !ok {
+			return false, 0
+		}
 	}
-	endMillis, ok := parseGameNewsTimestamp(endAt)
-	if !ok {
-		return false
+	if startMillis > nowMillis {
+		if hasEnd && endMillis <= startMillis {
+			// Never current: it ends before it starts.
+			return false, 0
+		}
+		return false, startMillis
 	}
-
-	return endMillis > nowMillis
+	if !hasEnd {
+		return true, 0
+	}
+	if endMillis > nowMillis {
+		return true, endMillis
+	}
+	return false, 0
 }
 
 func normalizeGameNewsRecords(records []map[string]any) []map[string]any {

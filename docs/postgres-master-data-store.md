@@ -466,7 +466,7 @@ A response cache in the public read routes of `serve` and `standalone`:
   but its path, query, the region's stored data, the build, and time handled
   as described below. Region-less routes such as `/versions` and availability
   routes stay out, because they read several regions and are cheap.
-- **Key.** `sekai-master-api:cache:v1:` followed by a SHA-256 over:
+- **Key.** `sekai-master-api:cache:v2:` followed by a SHA-256 over:
   - the build commit (`version.Commit`), so a deploy never serves another
     build's response shape;
   - the region, and its latest sync status (`source_commit` and
@@ -482,29 +482,37 @@ A response cache in the public read routes of `serve` and `standalone`:
     succeeded. A failed sync still answers `503` from the handler.
   - A hit returns the stored status, `Content-Type` and body with
     `X-Cache: hit` and skips the handler, including its per-entity readiness
-    check. That is safe, because an entry is written only for a `200` built
+    check. It reports the stored validity moment (see Time) through
+    `cachehint.ValidUntil`, so the edge cache headers (docs/api.md, "Caching
+    Headers") bound a hit as they bound a handler run. That is safe, because an entry is written only for a `200` built
     under the same successful status.
   - A miss runs the handler and records its response. A `200` no larger than
     `CACHE_MAX_ENTRY_BYTES` is stored.
-- **Time.** Some allowlisted responses depend on the clock:
+- **Time.** Some public responses depend on the clock:
   - spoiler filtering: list endpoints without `spoiler=true` drop records
     whose `releaseAt`/`publishedAt`/`startAt` is in the future;
-  - the current event: event detail flags it;
-  - the gacha `ongoing` filter, and the game-news current filter.
+  - the current event: event detail flags it, and `events/{region}/current`
+    returns it;
+  - the gacha `ongoing` filter, and the game-news current filter (items whose
+    `startAt` has passed and whose `endAt`, if any, has not).
 
   Each such handler reports the next moment its answer changes, through a
-  request-scoped `shared.CacheValidUntil`: the earliest future timestamp it
-  filtered on, or the current event's `closedAt` and the next event's
-  `startAt`. The entry's TTL is the smaller of that and `CACHE_TTL_SECONDS`.
-  A handler that reads the clock without reporting would serve stale
-  answers. Each allowlisted time-dependent handler has a test that the
-  bound is reported.
+  request-scoped `cachehint.ValidUntil`: the earliest future timestamp it
+  filtered on, the earliest end of a kept item, or the current event's
+  `closedAt` and the next event's `startAt`. The entry's TTL is the smaller
+  of that and `CACHE_TTL_SECONDS`, and the edge cache headers are bounded by
+  it too. A handler that reads the clock without reporting would serve stale
+  answers. Each time-dependent handler has a test that the bound is
+  reported, and `TestHandlerClockReadsAreReviewed` fails for a handler
+  function that reads the clock and is not on its reviewed list.
 - **Failure.** Redis is never a readiness input and never fails a request.
   A read or write error or a timeout (`CACHE_REDIS_TIMEOUT_MS`, default 50 ms)
   bypasses the cache and counts as an error. Without `CACHE_REDIS_ADDR` the
   cache is off.
-- **Storage.** A value is a small header (status, content type) and the body,
-  zstd-compressed above 1 KiB. Every key has a TTL. `allkeys-lru` eviction is
+- **Storage.** A value is a small header (encoding version 2, status, the
+  reported validity moment, content type) and the body, zstd-compressed
+  above 1 KiB. Version 1 values, without the validity moment, are read as
+  misses; the `v2` key prefix keeps them from being read at all. Every key has a TTL. `allkeys-lru` eviction is
   expected, so the existing master-data instances (`redis-sekai-master`,
   1.5 GiB, `allkeys-lru`) fit as they are.
 - **Stampede.** Concurrent misses for one key in one pod share a single

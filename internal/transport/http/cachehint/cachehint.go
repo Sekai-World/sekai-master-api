@@ -1,10 +1,12 @@
-// Package cachehint lets handlers tell the response cache how long their
-// answer stays valid (docs/postgres-master-data-store.md, "Caching").
+// Package cachehint lets handlers tell the caches how long their answer stays
+// valid (docs/postgres-master-data-store.md, "Caching", and docs/api.md,
+// "Caching Headers").
 //
 // A handler whose response depends on the clock (spoiler filtering, the
 // current event) reports the next moment the answer changes with
-// ValidUntil. The cache stores the response no longer than that. Outside a
-// cached request the calls do nothing.
+// ValidUntil. The response cache stores the response no longer than that,
+// and the edge cache headers never let it be served past it. Outside a
+// collecting request the calls do nothing.
 package cachehint
 
 import (
@@ -22,8 +24,13 @@ type Hint struct {
 }
 
 // WithHint returns a context that collects hints, and the hint it collects
-// them in.
+// them in. When ctx already collects hints, it returns ctx and that hint, so
+// nested layers (the edge cache headers around the response cache) see the
+// same reports.
 func WithHint(ctx context.Context) (context.Context, *Hint) {
+	if hint, ok := ctx.Value(contextKey{}).(*Hint); ok && hint != nil {
+		return ctx, hint
+	}
 	hint := &Hint{}
 	return context.WithValue(ctx, contextKey{}, hint), hint
 }
