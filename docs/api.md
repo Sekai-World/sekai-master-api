@@ -251,6 +251,22 @@ requests are supported: `OPTIONS` is not answered (it returns `404`), so a
 request that needs a preflight (custom headers, other methods) fails. No other
 route carries CORS headers.
 
+## Response Time Header
+
+Every answer of a route or of the not-found handler carries
+`X-Response-Time` (the router's own trailing-slash redirects do not, like
+`X-Request-ID`), the time the server took in milliseconds with a unit suffix, for example `X-Response-Time: 12.345ms`. It
+runs from the arrival of the request to the moment the response headers are
+sent: the whole handler time for the public `GET` routes, the time to the first
+byte for a streamed answer. It excludes the network, so it is the number to
+compare routes by. An answer served from an edge cache repeats the value from
+the request that filled the cache.
+
+Headers this API defines itself are named with an `X-` prefix
+(`X-Response-Time`, `X-Request-ID`, `X-Cache`). Names fixed by a standard or by
+the CDN (`ETag`, `Cache-Control`, `Cloudflare-CDN-Cache-Control`, `Cache-Tag`,
+`Access-Control-Allow-Origin`) keep their names.
+
 ## Admin Endpoints
 
 Bearer token from the configured OIDC provider is required.
