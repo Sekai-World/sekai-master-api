@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -145,6 +146,50 @@ func validFor(d time.Duration) func(*gin.Context, time.Time) {
 	}
 }
 
+// expectHeaders fails unless every header in want has that value; an empty
+// value means the header must be absent.
+func expectHeaders(t *testing.T, label string, header http.Header, want map[string]string) {
+	t.Helper()
+	for name, value := range want {
+		if got := header.Get(name); got != value {
+			t.Fatalf("%s: %s = %q, want %q", label, name, got, value)
+		}
+	}
+}
+
+// expectResponse fails unless response has status and body.
+func expectResponse(t *testing.T, label string, response *httptest.ResponseRecorder, status int, body string) {
+	t.Helper()
+	if response.Code != status || response.Body.String() != body {
+		t.Fatalf("%s: %d %q, want %d %q", label, response.Code, response.Body.String(), status, body)
+	}
+}
+
+const (
+	publicCacheControl  = "public, max-age=0"
+	noStoreCacheControl = "private, no-store"
+)
+
+// noStoreHeaders are the headers of an answer that is not cacheable.
+var noStoreHeaders = map[string]string{
+	"Cache-Control":       noStoreCacheControl,
+	HeaderCDNCacheControl: "",
+	HeaderCacheTag:        "",
+	"ETag":                "",
+}
+
+// withHeaders returns base plus extra.
+func withHeaders(base, extra map[string]string) map[string]string {
+	merged := make(map[string]string, len(base)+len(extra))
+	for name, value := range base {
+		merged[name] = value
+	}
+	for name, value := range extra {
+		merged[name] = value
+	}
+	return merged
+}
+
 func TestTierHeaders(t *testing.T) {
 	for _, tc := range []struct {
 		path string
@@ -158,20 +203,18 @@ func TestTierHeaders(t *testing.T) {
 		{"/api/v1/global", "max-age=300, stale-while-revalidate=604800", "master-data,region-all", `{"region":""}`},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
-			server := newTestServer(t, 0, okJSON)
-			response := server.get(tc.path)
-			header := response.Header()
-			if response.Code != http.StatusOK || header.Get("Cache-Control") != "public, max-age=0" || header.Get(HeaderCDNCacheControl) != tc.cdn {
-				t.Fatalf("%d Cache-Control %q CDN %q, want 200 public and %q", response.Code, header.Get("Cache-Control"), header.Get(HeaderCDNCacheControl), tc.cdn)
-			}
-			if header.Get(HeaderCacheTag) != tc.tag || header.Get("Access-Control-Allow-Origin") != "*" || !strings.HasPrefix(header.Get("ETag"), `W/"`) {
-				t.Fatalf("Cache-Tag %q ACAO %q ETag %q", header.Get(HeaderCacheTag), header.Get("Access-Control-Allow-Origin"), header.Get("ETag"))
-			}
-			if header.Get("Vary") != "" || header.Get("Access-Control-Allow-Credentials") != "" {
-				t.Fatalf("Vary %q credentials %q, want neither", header.Get("Vary"), header.Get("Access-Control-Allow-Credentials"))
-			}
-			if response.Body.String() != tc.body {
-				t.Fatalf("body %q, want %q", response.Body.String(), tc.body)
+			response := newTestServer(t, 0, okJSON).get(tc.path)
+			expectResponse(t, tc.path, response, http.StatusOK, tc.body)
+			expectHeaders(t, tc.path, response.Header(), map[string]string{
+				"Cache-Control":                    publicCacheControl,
+				HeaderCDNCacheControl:              tc.cdn,
+				HeaderCacheTag:                     tc.tag,
+				"Access-Control-Allow-Origin":      "*",
+				"Vary":                             "",
+				"Access-Control-Allow-Credentials": "",
+			})
+			if !strings.HasPrefix(response.Header().Get("ETag"), `W/"`) {
+				t.Fatalf("ETag %q, want a weak tag", response.Header().Get("ETag"))
 			}
 		})
 	}
@@ -192,11 +235,8 @@ func TestLifetimeBoundedByValidUntil(t *testing.T) {
 		{"response cache miss", "/api/v1/cached/jp/list", 10 * time.Minute, "max-age=300, stale-while-revalidate=300"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := newTestServer(t, 0, validFor(tc.valid))
-			response := server.get(tc.path)
-			if got := response.Header().Get(HeaderCDNCacheControl); got != tc.cdn || response.Header().Get("Cache-Control") != "public, max-age=0" {
-				t.Fatalf("CDN %q Cache-Control %q, want %q public", got, response.Header().Get("Cache-Control"), tc.cdn)
-			}
+			response := newTestServer(t, 0, validFor(tc.valid)).get(tc.path)
+			expectHeaders(t, tc.name, response.Header(), map[string]string{HeaderCDNCacheControl: tc.cdn, "Cache-Control": publicCacheControl})
 		})
 	}
 }
@@ -219,9 +259,7 @@ func TestLifetimeBoundedByValidUntilOnResponseCacheHit(t *testing.T) {
 
 	server.clock.advance(8*time.Minute - 500*time.Millisecond)
 	third := server.get("/api/v1/cached/jp/list")
-	if third.Header().Get(responsecache.HeaderName) != "hit" || third.Header().Get("Cache-Control") != "private, no-store" || third.Header().Get(HeaderCDNCacheControl) != "" {
-		t.Fatalf("hit 0.5s before the change: X-Cache %q Cache-Control %q CDN %q, want hit no-store", third.Header().Get(responsecache.HeaderName), third.Header().Get("Cache-Control"), third.Header().Get(HeaderCDNCacheControl))
-	}
+	expectHeaders(t, "hit 0.5s before the change", third.Header(), withHeaders(noStoreHeaders, map[string]string{responsecache.HeaderName: "hit"}))
 }
 
 func TestNotCacheableAnswersAreNoStore(t *testing.T) {
@@ -240,16 +278,7 @@ func TestNotCacheableAnswersAreNoStore(t *testing.T) {
 		{"panic", "/api/v1/plain/jp", func(*gin.Context, time.Time) { panic("boom") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := newTestServer(t, 0, tc.respond)
-			header := server.get(tc.path).Header()
-			if header.Get("Cache-Control") != "private, no-store" {
-				t.Fatalf("Cache-Control %q, want private, no-store", header.Get("Cache-Control"))
-			}
-			for _, name := range []string{HeaderCDNCacheControl, HeaderCacheTag, "ETag"} {
-				if header.Get(name) != "" {
-					t.Fatalf("%s = %q on a not cacheable answer", name, header.Get(name))
-				}
-			}
+			expectHeaders(t, tc.name, newTestServer(t, 0, tc.respond).get(tc.path).Header(), noStoreHeaders)
 		})
 	}
 }
@@ -262,18 +291,8 @@ func TestUnclassifiedAndOtherMethodsUntouched(t *testing.T) {
 		`{"region":""}`:   server.get("/api/v1/admin/thing"),
 		`{"region":"jp"}`: server.do(http.MethodPost, "/api/v1/plain/jp", nil),
 	} {
-		header := response.Header()
-		for _, name := range []string{HeaderCDNCacheControl, HeaderCacheTag, "ETag", "Access-Control-Allow-Origin"} {
-			if header.Get(name) != "" {
-				t.Fatalf("%s = %q, want it unset", name, header.Get(name))
-			}
-		}
-		if header.Get("Cache-Control") != "private, no-store" {
-			t.Fatalf("Cache-Control %q, want the private, no-store default", header.Get("Cache-Control"))
-		}
-		if response.Code != http.StatusOK || response.Body.String() != want {
-			t.Fatalf("response changed: %d %q, want 200 %q", response.Code, response.Body.String(), want)
-		}
+		expectHeaders(t, want, response.Header(), withHeaders(noStoreHeaders, map[string]string{"Access-Control-Allow-Origin": ""}))
+		expectResponse(t, want, response, http.StatusOK, want)
 	}
 }
 
@@ -289,18 +308,18 @@ func TestETagAndNotModified(t *testing.T) {
 
 			for _, ifNoneMatch := range []string{etag, strings.TrimPrefix(etag, "W/"), `"other", ` + etag, "*"} {
 				response := server.do(http.MethodGet, path, map[string]string{"If-None-Match": ifNoneMatch})
-				header := response.Header()
-				if response.Code != http.StatusNotModified || response.Body.Len() != 0 {
-					t.Fatalf("If-None-Match %q: %d with %d bytes, want 304 without a body", ifNoneMatch, response.Code, response.Body.Len())
-				}
-				if header.Get("ETag") != etag || header.Get(HeaderCDNCacheControl) != first.Header().Get(HeaderCDNCacheControl) || header.Get("Cache-Control") != "public, max-age=0" || header.Get(HeaderCacheTag) != "master-data,region-jp" {
-					t.Fatalf("304 headers %v, want the 200's cache headers", header)
-				}
+				label := "If-None-Match " + ifNoneMatch
+				expectResponse(t, label, response, http.StatusNotModified, "")
+				expectHeaders(t, label, response.Header(), map[string]string{
+					"ETag":                etag,
+					HeaderCDNCacheControl: first.Header().Get(HeaderCDNCacheControl),
+					"Cache-Control":       publicCacheControl,
+					HeaderCacheTag:        "master-data,region-jp",
+				})
 			}
 
-			if response := server.do(http.MethodGet, path, map[string]string{"If-None-Match": `W/"stale"`}); response.Code != http.StatusOK || response.Body.String() != first.Body.String() {
-				t.Fatalf("mismatched If-None-Match: %d %q, want the full 200", response.Code, response.Body.String())
-			}
+			mismatch := server.do(http.MethodGet, path, map[string]string{"If-None-Match": `W/"stale"`})
+			expectResponse(t, "mismatched If-None-Match", mismatch, http.StatusOK, first.Body.String())
 			if other := server.get(strings.Replace(path, "/jp", "/en", 1)); other.Header().Get("ETag") == etag {
 				t.Fatal("different bodies share an ETag")
 			}
@@ -315,8 +334,8 @@ func TestBodyOverBufferStreamsWithoutETag(t *testing.T) {
 		status       int
 		cacheControl string
 	}{
-		{"ok", http.StatusOK, "public, max-age=0"},
-		{"error", http.StatusInternalServerError, "private, no-store"},
+		{"ok", http.StatusOK, publicCacheControl},
+		{"error", http.StatusInternalServerError, noStoreCacheControl},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := newTestServer(t, 64, func(c *gin.Context, _ time.Time) {
@@ -325,12 +344,8 @@ func TestBodyOverBufferStreamsWithoutETag(t *testing.T) {
 				_, _ = c.Writer.WriteString(body[40:])
 			})
 			response := server.get("/api/v1/plain/jp")
-			if response.Code != tc.status || response.Body.String() != body {
-				t.Fatalf("%d %d bytes, want %d with the whole body", response.Code, response.Body.Len(), tc.status)
-			}
-			if response.Header().Get("ETag") != "" || response.Header().Get("Cache-Control") != tc.cacheControl {
-				t.Fatalf("ETag %q Cache-Control %q, want no ETag and %q", response.Header().Get("ETag"), response.Header().Get("Cache-Control"), tc.cacheControl)
-			}
+			expectResponse(t, tc.name, response, tc.status, body)
+			expectHeaders(t, tc.name, response.Header(), map[string]string{"ETag": "", "Cache-Control": tc.cacheControl})
 		})
 	}
 }
@@ -360,8 +375,10 @@ func TestUnmatchedRouteIsNoStore(t *testing.T) {
 		{http.MethodHead, "/api/v1/plain/jp"},
 	} {
 		response := server.do(request.method, request.path, nil)
-		if response.Code != http.StatusNotFound || response.Header().Get("Cache-Control") != "private, no-store" || response.Header().Get("Access-Control-Allow-Origin") != "" {
-			t.Fatalf("%s %s: %d Cache-Control %q ACAO %q, want 404 no-store without CORS", request.method, request.path, response.Code, response.Header().Get("Cache-Control"), response.Header().Get("Access-Control-Allow-Origin"))
+		label := request.method + " " + request.path
+		expectHeaders(t, label, response.Header(), withHeaders(noStoreHeaders, map[string]string{"Access-Control-Allow-Origin": ""}))
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("%s: %d, want 404", label, response.Code)
 		}
 	}
 }
@@ -373,9 +390,8 @@ func TestStatusAfterBodyIsIgnored(t *testing.T) {
 		c.Status(http.StatusInternalServerError)
 	})
 	response := server.get("/api/v1/plain/jp")
-	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "public, max-age=0" || response.Body.String() != `{"a":1}` {
-		t.Fatalf("%d Cache-Control %q body %q, want the 200 that was started", response.Code, response.Header().Get("Cache-Control"), response.Body.String())
-	}
+	expectResponse(t, "status after body", response, http.StatusOK, `{"a":1}`)
+	expectHeaders(t, "status after body", response.Header(), map[string]string{"Cache-Control": publicCacheControl})
 }
 
 // Concurrent misses share one handler run in the response cache; the
@@ -412,9 +428,11 @@ func TestResponseCacheFollowersGetTheSameClampedHeaders(t *testing.T) {
 		t.Fatalf("handler ran %d times, want 1", server.calls.Load())
 	}
 	for index, response := range responses {
-		header := response.Header()
-		if header.Get(HeaderCDNCacheControl) != "max-age=90, stale-while-revalidate=0" || header.Get("ETag") != responses[0].Header().Get("ETag") || response.Body.String() != responses[0].Body.String() {
-			t.Fatalf("response %d: CDN %q ETag %q body %q, want the leader's clamped answer", index, header.Get(HeaderCDNCacheControl), header.Get("ETag"), response.Body.String())
-		}
+		label := "response " + strconv.Itoa(index)
+		expectResponse(t, label, response, http.StatusOK, responses[0].Body.String())
+		expectHeaders(t, label, response.Header(), map[string]string{
+			HeaderCDNCacheControl: "max-age=90, stale-while-revalidate=0",
+			"ETag":                responses[0].Header().Get("ETag"),
+		})
 	}
 }

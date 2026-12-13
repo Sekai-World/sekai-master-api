@@ -28,6 +28,13 @@ import (
 const (
 	HeaderCDNCacheControl = "Cloudflare-CDN-Cache-Control"
 	HeaderCacheTag        = "Cache-Tag"
+
+	headerCacheControl  = "Cache-Control"
+	headerAllowOrigin   = "Access-Control-Allow-Origin"
+	headerETag          = "ETag"
+	headerContentType   = "Content-Type"
+	headerContentLength = "Content-Length"
+	headerIfNoneMatch   = "If-None-Match"
 )
 
 const (
@@ -112,7 +119,7 @@ func New(options Options) *Edge {
 // engine's 404 answers.
 func DefaultNoStore() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		c.Header("Cache-Control", cacheControlNoStore)
+		c.Header(headerCacheControl, cacheControlNoStore)
 		c.Next()
 	}
 }
@@ -148,9 +155,9 @@ func (edge *Edge) handle(c *gin.Context) {
 		return
 	}
 
-	c.Header("Access-Control-Allow-Origin", "*")
+	c.Header(headerAllowOrigin, "*")
 	if !policy.cacheable() {
-		c.Header("Cache-Control", cacheControlNoStore)
+		c.Header(headerCacheControl, cacheControlNoStore)
 		c.Next()
 		return
 	}
@@ -172,7 +179,7 @@ func (edge *Edge) handle(c *gin.Context) {
 		if !completed {
 			c.Writer = original
 			if !writer.streaming {
-				original.Header().Set("Cache-Control", cacheControlNoStore)
+				original.Header().Set(headerCacheControl, cacheControlNoStore)
 			}
 		}
 	}()
@@ -193,18 +200,18 @@ func (edge *Edge) setHeaders(c *gin.Context, policy Policy, hint *cachehint.Hint
 	header := c.Writer.Header()
 	fresh, stale, ok := edge.lifetime(policy, hint)
 	if status != http.StatusOK || !ok {
-		header.Set("Cache-Control", cacheControlNoStore)
+		header.Set(headerCacheControl, cacheControlNoStore)
 		return false
 	}
-	header.Set("Cache-Control", cacheControlPublic)
+	header.Set(headerCacheControl, cacheControlPublic)
 	header.Set(HeaderCDNCacheControl, "max-age="+strconv.FormatInt(fresh, 10)+", stale-while-revalidate="+strconv.FormatInt(stale, 10))
 	header.Set(HeaderCacheTag, edge.cacheTag(c, policy))
 	if body == nil {
 		return false
 	}
-	etag := entityTag(header.Get("Content-Type"), body)
-	header.Set("ETag", etag)
-	return etagMatches(c.GetHeader("If-None-Match"), etag)
+	etag := entityTag(header.Get(headerContentType), body)
+	header.Set(headerETag, etag)
+	return etagMatches(c.GetHeader(headerIfNoneMatch), etag)
 }
 
 // lifetime returns the edge freshness and stale-while-revalidate seconds,
@@ -367,8 +374,8 @@ func (writer *bufferedWriter) finish(decide func(body []byte) bool) {
 	underlying := writer.ResponseWriter
 	if decide(writer.body.Bytes()) {
 		header := underlying.Header()
-		header.Del("Content-Type")
-		header.Del("Content-Length")
+		header.Del(headerContentType)
+		header.Del(headerContentLength)
 		underlying.WriteHeader(http.StatusNotModified)
 		underlying.WriteHeaderNow()
 		return

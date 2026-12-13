@@ -79,8 +79,8 @@ var testNow = time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
 
 // newTestRouter serves /api/v1/things/:region/list through the cache, and an
 // uncached /api/v1/other/:region route. The handler's behavior comes from
-// respond.
-func newTestRouter(t *testing.T, store Store, revisions RevisionSource, respond func(c *gin.Context)) (*gin.Engine, *atomic.Int64) {
+// respond; outer runs around the cache.
+func newTestRouter(t *testing.T, store Store, revisions RevisionSource, respond func(c *gin.Context), outer ...gin.HandlerFunc) (*gin.Engine, *atomic.Int64) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	cache, err := New(Options{
@@ -98,6 +98,7 @@ func newTestRouter(t *testing.T, store Store, revisions RevisionSource, respond 
 	calls := &atomic.Int64{}
 	router := gin.New()
 	v1 := router.Group("/api/v1")
+	v1.Use(outer...)
 	v1.Use(cache.Middleware())
 	handler := func(c *gin.Context) {
 		calls.Add(1)
@@ -260,33 +261,19 @@ func TestCacheSkipsResponsesAboutToChange(t *testing.T) {
 // The handler does not run on a hit, so the hit reports the stored validity
 // into a hint installed around the cache (the edge cache headers).
 func TestCacheReportsValidityToOuterHint(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	cache, err := New(Options{
-		Store:     newMemoryStore(),
-		Revisions: &fakeRevisions{revision: "c1@t1", ok: true},
-		Routes:    []string{"/api/v1/things/:region/list"},
-		Build:     "test",
-		TTL:       time.Hour,
-		Now:       func() time.Time { return testNow },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	validUntil := testNow.Add(10 * time.Minute)
 	var reported []time.Time
-	router := gin.New()
-	v1 := router.Group("/api/v1")
-	v1.Use(func(c *gin.Context) {
+	outer := func(c *gin.Context) {
 		ctx, hint := cachehint.WithHint(c.Request.Context())
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 		until, _ := hint.Until()
 		reported = append(reported, until)
-	}, cache.Middleware())
-	v1.GET("/things/:region/list", func(c *gin.Context) {
+	}
+	router, _ := newTestRouter(t, newMemoryStore(), &fakeRevisions{revision: "c1@t1", ok: true}, func(c *gin.Context) {
 		cachehint.ValidUntil(c.Request.Context(), validUntil)
 		okJSON(c)
-	})
+	}, outer)
 
 	miss := get(router, "/api/v1/things/jp/list")
 	hit := get(router, "/api/v1/things/jp/list")

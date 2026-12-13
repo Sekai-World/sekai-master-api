@@ -114,6 +114,17 @@ func TestEdgeCacheCrossRegionRoutes(t *testing.T) {
 	}
 }
 
+// expectEdgeHeaders fails unless every header in want has that value; an
+// empty value means the header must be absent.
+func expectEdgeHeaders(t *testing.T, label string, header http.Header, want map[string]string) {
+	t.Helper()
+	for name, value := range want {
+		if got := header.Get(name); got != value {
+			t.Fatalf("%s: %s = %q, want %q", label, name, got, value)
+		}
+	}
+}
+
 func serve(router http.Handler, method, path string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(method, path, nil))
@@ -131,11 +142,13 @@ func TestEdgeCacheSwitchOffSendsNoEdgeHeaders(t *testing.T) {
 		{http.MethodOptions, "/api/v1/cards/jp/list"},
 	} {
 		response := serve(router, request.method, request.path)
-		for _, name := range []string{"Cache-Control", "Cloudflare-CDN-Cache-Control", "Cache-Tag", "ETag", "Access-Control-Allow-Origin"} {
-			if response.Header().Get(name) != "" {
-				t.Fatalf("%s %s: %s = %q with EDGE_CACHE_ENABLED off", request.method, request.path, name, response.Header().Get(name))
-			}
-		}
+		expectEdgeHeaders(t, request.method+" "+request.path+" (off)", response.Header(), map[string]string{
+			"Cache-Control":                "",
+			"Cloudflare-CDN-Cache-Control": "",
+			"Cache-Tag":                    "",
+			"ETag":                         "",
+			"Access-Control-Allow-Origin":  "",
+		})
 	}
 }
 
@@ -145,37 +158,41 @@ func TestEdgeCacheSwitchOnNeverPublicOutsideClassifiedAnswers(t *testing.T) {
 		method string
 		path   string
 		status int
-		cors   bool
+		cors   string
 	}{
 		// Without master data the handler answers 503.
-		{http.MethodGet, "/api/v1/cards/jp/list", http.StatusServiceUnavailable, true},
-		{http.MethodGet, "/api/v1/health", http.StatusOK, true},
-		{http.MethodGet, "/api/v1/admin/profile", http.StatusUnauthorized, false},
-		{http.MethodGet, "/api/v1/admin/login", 0, false},
-		{http.MethodPost, "/api/v1/internal/github/webhooks/master-data", 0, false},
-		{http.MethodGet, "/api/v1/missing", http.StatusNotFound, false},
-		{http.MethodGet, "/no/such/path", http.StatusNotFound, false},
-		{http.MethodOptions, "/api/v1/cards/jp/list", http.StatusNotFound, false},
-		{http.MethodGet, "/livez", 0, false},
+		{http.MethodGet, "/api/v1/cards/jp/list", http.StatusServiceUnavailable, "*"},
+		{http.MethodGet, "/api/v1/health", http.StatusOK, "*"},
+		{http.MethodGet, "/api/v1/admin/profile", http.StatusUnauthorized, ""},
+		{http.MethodGet, "/api/v1/admin/login", 0, ""},
+		{http.MethodPost, "/api/v1/internal/github/webhooks/master-data", 0, ""},
+		{http.MethodGet, "/api/v1/missing", http.StatusNotFound, ""},
+		{http.MethodGet, "/no/such/path", http.StatusNotFound, ""},
+		{http.MethodOptions, "/api/v1/cards/jp/list", http.StatusNotFound, ""},
+		{http.MethodGet, "/livez", 0, ""},
 	} {
-		response := serve(router, tc.method, tc.path)
-		header := response.Header()
-		if tc.status != 0 && response.Code != tc.status {
-			t.Fatalf("%s %s: status %d, want %d", tc.method, tc.path, response.Code, tc.status)
-		}
-		if header.Get("Cache-Control") != "private, no-store" || header.Get("Cloudflare-CDN-Cache-Control") != "" {
-			t.Fatalf("%s %s: Cache-Control %q CDN %q, want private, no-store only", tc.method, tc.path, header.Get("Cache-Control"), header.Get("Cloudflare-CDN-Cache-Control"))
-		}
-		if cors := header.Get("Access-Control-Allow-Origin") == "*"; cors != tc.cors {
-			t.Fatalf("%s %s: ACAO %q, want CORS %v", tc.method, tc.path, header.Get("Access-Control-Allow-Origin"), tc.cors)
-		}
+		expectNoStore(t, router, tc.method, tc.path, tc.status, tc.cors)
 	}
 
 	notReady := newEdgeCacheTestRouterWith(t, config.AppRoleStandalone, true, false, nil, nil)
-	response := serve(notReady, http.MethodGet, "/api/v1/cards/jp/list")
-	if response.Code != http.StatusServiceUnavailable || response.Header().Get("Cache-Control") != "private, no-store" || response.Header().Get("Access-Control-Allow-Origin") != "" {
-		t.Fatalf("startup gate: %d Cache-Control %q ACAO %q, want 503 no-store", response.Code, response.Header().Get("Cache-Control"), response.Header().Get("Access-Control-Allow-Origin"))
+	expectNoStore(t, notReady, http.MethodGet, "/api/v1/cards/jp/list", http.StatusServiceUnavailable, "")
+}
+
+// expectNoStore fails unless the answer has status (0: any), is private,
+// no-store without an edge freshness, and carries cors as its
+// Access-Control-Allow-Origin.
+func expectNoStore(t *testing.T, router http.Handler, method, path string, status int, cors string) {
+	t.Helper()
+	response := serve(router, method, path)
+	label := method + " " + path
+	if status != 0 && response.Code != status {
+		t.Fatalf("%s: status %d, want %d", label, response.Code, status)
 	}
+	expectEdgeHeaders(t, label, response.Header(), map[string]string{
+		"Cache-Control":                "private, no-store",
+		"Cloudflare-CDN-Cache-Control": "",
+		"Access-Control-Allow-Origin":  cors,
+	})
 }
 
 // A real handler answers 200 through router -> edge cache headers ->
@@ -189,18 +206,21 @@ func TestEdgeCacheThroughRouterAndResponseCache(t *testing.T) {
 	}}}
 	statuses := &edgeTestStatuses{statuses: []masterdata.SyncStatus{{Region: "jp", Status: "success", SourceCommit: "c1", UpdatedAt: now}}}
 	syncUsecase := usecase.NewMasterDataSyncUsecase(nil, nil, cache, statuses, nil, 1)
-	router := newEdgeCacheTestRouterWith(t, config.AppRoleServe, true, true, syncUsecase, &edgeTestStore{entries: map[string][]byte{}})
+	router := newEdgeCacheTestRouterWith(t, config.AppRoleServe, true, true, syncUsecase, &edgeTestStore{})
 
 	miss := serve(router, http.MethodGet, "/api/v1/events/jp/list")
 	hit := serve(router, http.MethodGet, "/api/v1/events/jp/list")
 	for name, response := range map[string]*httptest.ResponseRecorder{"miss": miss, "hit": hit} {
 		header := response.Header()
-		if response.Code != http.StatusOK || header.Get(responsecache.HeaderName) != name {
-			t.Fatalf("%s: %d X-Cache %q: %s", name, response.Code, header.Get(responsecache.HeaderName), response.Body.String())
+		if response.Code != http.StatusOK || header.Get("ETag") == "" {
+			t.Fatalf("%s: %d ETag %q: %s", name, response.Code, header.Get("ETag"), response.Body.String())
 		}
-		if header.Get("Cache-Control") != "public, max-age=0" || header.Get("Cache-Tag") != "master-data,region-jp" || header.Get("Access-Control-Allow-Origin") != "*" || header.Get("ETag") == "" {
-			t.Fatalf("%s headers %v", name, header)
-		}
+		expectEdgeHeaders(t, name, header, map[string]string{
+			responsecache.HeaderName:      name,
+			"Cache-Control":               "public, max-age=0",
+			"Cache-Tag":                   "master-data,region-jp",
+			"Access-Control-Allow-Origin": "*",
+		})
 		// Live is 60 s fresh; the hidden event's reveal, 599-600 s away,
 		// bounds max-age plus stale-while-revalidate.
 		cdn := header.Get("Cloudflare-CDN-Cache-Control")
@@ -224,7 +244,7 @@ func (cache *edgeTestMasterData) StoreRegion(context.Context, string, map[string
 	return nil
 }
 
-func (cache *edgeTestMasterData) GetByID(_ context.Context, _ string, entity string, id string) (map[string]any, bool, error) {
+func (cache *edgeTestMasterData) GetByID(_ context.Context, _, entity, id string) (map[string]any, bool, error) {
 	for _, record := range cache.records[entity] {
 		if masterdata.FormatRecordID(record["id"]) == id {
 			return record, true, nil
@@ -233,17 +253,17 @@ func (cache *edgeTestMasterData) GetByID(_ context.Context, _ string, entity str
 	return nil, false, nil
 }
 
-func (cache *edgeTestMasterData) ListAll(_ context.Context, _ string, entity string) ([]map[string]any, error) {
+func (cache *edgeTestMasterData) ListAll(_ context.Context, _, entity string) ([]map[string]any, error) {
 	return cache.records[entity], nil
 }
 
-func (cache *edgeTestMasterData) ListByPage(_ context.Context, _ string, entity string, page int, pageSize int) ([]map[string]any, int, error) {
+func (cache *edgeTestMasterData) ListByPage(_ context.Context, _, entity string, page, pageSize int) ([]map[string]any, int, error) {
 	records := cache.records[entity]
 	start := min((page-1)*pageSize, len(records))
 	return records[start:min(start+pageSize, len(records))], len(records), nil
 }
 
-func (cache *edgeTestMasterData) HasEntityRecords(_ context.Context, _ string, entity string) (bool, error) {
+func (cache *edgeTestMasterData) HasEntityRecords(_ context.Context, _, entity string) (bool, error) {
 	return len(cache.records[entity]) > 0, nil
 }
 
@@ -257,21 +277,20 @@ func (store *edgeTestStatuses) List(context.Context) ([]masterdata.SyncStatus, e
 	return store.statuses, nil
 }
 
+// edgeTestStore is an in-memory response cache store.
 type edgeTestStore struct {
-	mu      sync.Mutex
-	entries map[string][]byte
+	entries sync.Map
 }
 
 func (store *edgeTestStore) Get(_ context.Context, key string) ([]byte, bool, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	value, ok := store.entries[key]
-	return value, ok, nil
+	value, ok := store.entries.Load(key)
+	if !ok {
+		return nil, false, nil
+	}
+	return value.([]byte), true, nil
 }
 
 func (store *edgeTestStore) Set(_ context.Context, key string, value []byte, _ time.Duration) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	store.entries[key] = value
+	store.entries.Store(key, value)
 	return nil
 }

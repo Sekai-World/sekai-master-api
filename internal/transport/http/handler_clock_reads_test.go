@@ -41,52 +41,7 @@ var reviewedClockReads = map[string]string{
 }
 
 func TestHandlerClockReadsAreReviewed(t *testing.T) {
-	const root = "handlers"
-	found := map[string]bool{}
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return err
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			return err
-		}
-		timeName := ""
-		for _, spec := range file.Imports {
-			if importPath, _ := strconv.Unquote(spec.Path.Value); importPath == "time" {
-				timeName = "time"
-				if spec.Name != nil {
-					timeName = spec.Name.Name
-				}
-			}
-		}
-		if timeName == "" {
-			return nil
-		}
-		relative, _ := filepath.Rel(root, path)
-		for _, decl := range file.Decls {
-			function, ok := decl.(*ast.FuncDecl)
-			if !ok || function.Body == nil {
-				continue
-			}
-			ast.Inspect(function.Body, func(node ast.Node) bool {
-				selector, ok := node.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				pkg, ok := selector.X.(*ast.Ident)
-				if !ok || pkg.Name != timeName {
-					return true
-				}
-				switch selector.Sel.Name {
-				case "Now", "Since", "Until":
-					found[filepath.ToSlash(relative)+":"+functionName(function)] = true
-				}
-				return true
-			})
-		}
-		return nil
-	})
+	found, err := handlerClockReads("handlers")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,6 +61,71 @@ func TestHandlerClockReadsAreReviewed(t *testing.T) {
 			t.Errorf("reviewedClockReads lists %s, which no longer reads the clock", key)
 		}
 	}
+}
+
+// handlerClockReads returns the "file:function" keys of the non-test
+// functions under root that read the clock.
+func handlerClockReads(root string) (map[string]bool, error) {
+	found := map[string]bool{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		timeName := timeImportName(file)
+		if timeName == "" {
+			return nil
+		}
+		relative, _ := filepath.Rel(root, path)
+		for _, decl := range file.Decls {
+			if function, ok := decl.(*ast.FuncDecl); ok && readsClock(function, timeName) {
+				found[filepath.ToSlash(relative)+":"+functionName(function)] = true
+			}
+		}
+		return nil
+	})
+	return found, err
+}
+
+// timeImportName is the name file uses for the time package, or "" when it
+// does not import it.
+func timeImportName(file *ast.File) string {
+	for _, spec := range file.Imports {
+		if importPath, _ := strconv.Unquote(spec.Path.Value); importPath != "time" {
+			continue
+		}
+		if spec.Name != nil {
+			return spec.Name.Name
+		}
+		return "time"
+	}
+	return ""
+}
+
+// readsClock reports whether function's body uses time.Now, time.Since or
+// time.Until, with timeName the file's name for the time package.
+func readsClock(function *ast.FuncDecl, timeName string) bool {
+	if function.Body == nil {
+		return false
+	}
+	reads := false
+	ast.Inspect(function.Body, func(node ast.Node) bool {
+		selector, ok := node.(*ast.SelectorExpr)
+		if !ok {
+			return !reads
+		}
+		if pkg, ok := selector.X.(*ast.Ident); ok && pkg.Name == timeName {
+			switch selector.Sel.Name {
+			case "Now", "Since", "Until":
+				reads = true
+			}
+		}
+		return !reads
+	})
+	return reads
 }
 
 func functionName(function *ast.FuncDecl) string {
