@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -38,10 +39,14 @@ const minTTL = time.Second
 // the store.
 const revisionRecheckTimeout = 50 * time.Millisecond
 
-// RevisionSource identifies a region's stored data. It reports false while
-// the region may be changing or unavailable.
+// RevisionSource identifies stored data. Each method reports false while the
+// data may be changing or the region is unavailable.
 type RevisionSource interface {
+	// RegionCacheRevision identifies the region's stored data.
 	RegionCacheRevision(ctx context.Context, region string) (string, bool, error)
+	// AllRegionsCacheRevision identifies every region's stored data and sync
+	// state, for answers that read other regions.
+	AllRegionsCacheRevision(ctx context.Context, region string) (string, bool, error)
 }
 
 // Options configures a Cache.
@@ -53,6 +58,10 @@ type Options struct {
 	// path, query, the region's stored data, the build, and time reported
 	// through cachehint.
 	Routes []string
+	// AcrossRegionRoutes are the Routes whose response also depends on other
+	// regions' data or sync state. They are keyed by
+	// AllRegionsCacheRevision instead of RegionCacheRevision.
+	AcrossRegionRoutes []string
 	// Build identifies the binary, so a deploy never serves another build's
 	// responses.
 	Build         string
@@ -64,8 +73,9 @@ type Options struct {
 
 // Cache is the response cache middleware.
 type Cache struct {
-	options  Options
-	routes   map[string]struct{}
+	options Options
+	// routes maps each cached route to whether it is keyed across regions.
+	routes   map[string]bool
 	flight   singleflight.Group
 	requests apimetric.Int64Counter
 }
@@ -85,9 +95,15 @@ func New(options Options) (*Cache, error) {
 	if err != nil {
 		return nil, err
 	}
-	routes := make(map[string]struct{}, len(options.Routes))
+	routes := make(map[string]bool, len(options.Routes))
 	for _, route := range options.Routes {
-		routes[route] = struct{}{}
+		routes[route] = false
+	}
+	for _, route := range options.AcrossRegionRoutes {
+		if _, cached := routes[route]; !cached {
+			return nil, fmt.Errorf("response cache: across-region route %s is not in Routes", route)
+		}
+		routes[route] = true
 	}
 	return &Cache{options: options, routes: routes, requests: requests}, nil
 }
@@ -106,7 +122,7 @@ func (cache *Cache) handle(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	region := strings.ToLower(strings.TrimSpace(c.Param("region")))
-	revision, ok, err := cache.options.Revisions.RegionCacheRevision(ctx, region)
+	revision, ok, err := cache.revision(ctx, route, region)
 	if err != nil || !ok {
 		cache.bypass(c, route, err)
 		return
@@ -189,15 +205,15 @@ func (cache *Cache) fill(c *gin.Context, route, key, region, revision string) *e
 	return value
 }
 
-// revisionUnchanged reports whether the region's revision is still the one
-// the key was made with. A sync that started or finished while the handler
+// revisionUnchanged reports whether the route's revision (cache.revision) is
+// still the one the key was made with. A sync that started or finished while the handler
 // ran may have changed the data the handler read, so its answer must not be
 // stored under the old revision: that skip counts as "skip". A failed read
 // skips the store too and counts as "error".
 func (cache *Cache) revisionUnchanged(ctx context.Context, route, region, revision string) bool {
 	ctx, cancel := context.WithTimeout(ctx, revisionRecheckTimeout)
 	defer cancel()
-	current, ok, err := cache.options.Revisions.RegionCacheRevision(ctx, region)
+	current, ok, err := cache.revision(ctx, route, region)
 	if err != nil {
 		cache.count(ctx, route, "error")
 		logging.FromContext(ctx).Warnw("response cache revision recheck failed", "component", "response-cache", "route", route, "error", err)
@@ -208,6 +224,15 @@ func (cache *Cache) revisionUnchanged(ctx context.Context, route, region, revisi
 		return false
 	}
 	return true
+}
+
+// revision identifies the data route's answers for region depend on: the
+// region's revision, or every region's for a route keyed across regions.
+func (cache *Cache) revision(ctx context.Context, route, region string) (string, bool, error) {
+	if cache.routes[route] {
+		return cache.options.Revisions.AllRegionsCacheRevision(ctx, region)
+	}
+	return cache.options.Revisions.RegionCacheRevision(ctx, region)
 }
 
 func (cache *Cache) bypass(c *gin.Context, route string, err error) {

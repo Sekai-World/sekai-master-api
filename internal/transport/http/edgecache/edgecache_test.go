@@ -61,6 +61,10 @@ func (readyRevisions) RegionCacheRevision(context.Context, string) (string, bool
 	return "c1@t1", true, nil
 }
 
+func (readyRevisions) AllRegionsCacheRevision(context.Context, string) (string, bool, error) {
+	return "jp=success:c1@t1", true, nil
+}
+
 type testServer struct {
 	router *gin.Engine
 	clock  *clock

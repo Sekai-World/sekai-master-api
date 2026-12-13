@@ -1728,9 +1728,67 @@ func (usecase *MasterDataSyncUsecase) RegionCacheRevision(ctx context.Context, r
 		if !strings.EqualFold(strings.TrimSpace(status.Status), "success") {
 			return "", false, nil
 		}
-		return strings.TrimSpace(status.SourceCommit) + "@" + status.UpdatedAt.UTC().Format(time.RFC3339Nano), true, nil
+		return statusCacheRevision(status), true, nil
 	}
 	return "", false, nil
+}
+
+// AllRegionsCacheRevision identifies every region's stored data and sync
+// state, for answers that read other regions (availableRegions, JP fallbacks):
+// each region's latest status, commit and update time, sorted by region, from
+// one status read. Any region's sync, failure, or first status changes it. It
+// reports false unless region's latest status is success, and while a
+// configured region is running, because the answer reads a running region's
+// store (its previous stable status keeps it serving) while that sync
+// rewrites it. Only configured regions are synced (every sync takes its
+// sources from usecase.sources), so a running row left by a region that is no
+// longer configured is never rewritten, and neither is its store: it is keyed
+// like any other status instead of bypassing the cache forever.
+//
+// List returns the newest rows first, so only a region's first row counts, as
+// in RegionCacheRevision.
+func (usecase *MasterDataSyncUsecase) AllRegionsCacheRevision(ctx context.Context, region string) (string, bool, error) {
+	if usecase == nil || usecase.statusStore == nil {
+		return "", false, nil
+	}
+
+	region = strings.ToLower(strings.TrimSpace(region))
+	if region == "" {
+		return "", false, nil
+	}
+
+	statuses, err := usecase.statusStore.List(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("list master data sync statuses: %w", err)
+	}
+	configured := usecase.ConfiguredRegions()
+	seen := make(map[string]struct{}, len(statuses))
+	parts := make([]string, 0, len(statuses))
+	requestedReady := false
+	for _, status := range statuses {
+		statusRegion := strings.ToLower(strings.TrimSpace(status.Region))
+		if _, duplicate := seen[statusRegion]; duplicate || statusRegion == "" {
+			continue
+		}
+		seen[statusRegion] = struct{}{}
+		state := strings.ToLower(strings.TrimSpace(status.Status))
+		if state == "running" && slices.Contains(configured, statusRegion) {
+			return "", false, nil
+		}
+		if statusRegion == region {
+			requestedReady = state == "success"
+		}
+		parts = append(parts, statusRegion+"="+state+":"+statusCacheRevision(status))
+	}
+	if !requestedReady {
+		return "", false, nil
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ","), true, nil
+}
+
+func statusCacheRevision(status masterdata.SyncStatus) string {
+	return strings.TrimSpace(status.SourceCommit) + "@" + status.UpdatedAt.UTC().Format(time.RFC3339Nano)
 }
 
 func (usecase *MasterDataSyncUsecase) DashboardStatus(ctx context.Context) ([]masterdata.SyncStatus, error) {

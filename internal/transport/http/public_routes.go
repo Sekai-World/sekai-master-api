@@ -20,18 +20,18 @@ import (
 // (docs/postgres-master-data-store.md, "Caching"): the routes measured slowest
 // because they compute their answer. A route may be added only if its
 // response depends on nothing but its path, query, the region's stored data,
-// the build, and time reported through cachehint.ValidUntil.
-//
-// Known exception: the event detail also carries availableRegions (on the
-// event and on each of its songs), which depend on every region's sync state.
-// Those fields can lag behind another region's sync until this region's next
-// sync or the cache TTL (docs/api.md).
+// the build, and time reported through cachehint.ValidUntil. A route that
+// edgeCacheRoutes marks AcrossRegions may also depend on other regions' data
+// and sync state: the cache keys it by every region's revision
+// (crossRegionCachedRoutes).
 var cachedRoutes = []string{
 	"/api/v1/costume3ds/:region/list",
 	"/api/v1/costume3dOutfits/:region/list",
 	"/api/v1/costume3dOutfits/:region/:id",
 	"/api/v1/events/:region/list",
 	"/api/v1/events/:region/:id/detail",
+	"/api/v1/events/:region/:id/bonuses",
+	"/api/v1/events/:region/:id/cards",
 	"/api/v1/virtualLives/:region/list",
 	"/api/v1/cardEpisodes/:region/list",
 	"/api/v1/actionSets/:region/list",
@@ -46,6 +46,26 @@ var cachedRoutes = []string{
 	"/api/v1/mysekaiMusicRecords/:region/filters",
 	"/api/v1/mysekaiShops/:region/list",
 	"/api/v1/stamps/:region/list",
+	"/api/v1/bondsHonors/:region/list",
+	"/api/v1/honors/:region/list",
+	"/api/v1/eventStories/:region/list",
+	"/api/v1/cards/:region/list",
+	"/api/v1/cards/:region/:id/detail",
+	"/api/v1/musics/:region/list",
+	"/api/v1/musics/:region/:id/detail",
+}
+
+// crossRegionCachedRoutes are the cachedRoutes that edgeCacheRoutes marks
+// AcrossRegions, so the AcrossRegions classification is the one list of
+// answers that read other regions.
+func crossRegionCachedRoutes() []string {
+	var routes []string
+	for _, route := range cachedRoutes {
+		if edgeCacheRoutes[route].CrossRegion {
+			routes = append(routes, route)
+		}
+	}
+	return routes
 }
 
 // edgeCacheRoutes classifies every public GET route for the edge cache
