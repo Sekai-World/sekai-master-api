@@ -20,6 +20,7 @@ import (
 
 	"sekai-master-api/internal/logging"
 	"sekai-master-api/internal/transport/http/cachehint"
+	"sekai-master-api/internal/transport/http/middleware"
 )
 
 // HeaderName tells clients how the cache answered: hit, miss, or bypass.
@@ -62,6 +63,9 @@ type Options struct {
 	// regions' data or sync state. They are keyed by
 	// AllRegionsCacheRevision instead of RegionCacheRevision.
 	AcrossRegionRoutes []string
+	// Regions are the configured region codes. Only these become the region
+	// label of sekai_http_cache_requests_total; any other is "unknown".
+	Regions []string
 	// Build identifies the binary, so a deploy never serves another build's
 	// responses.
 	Build         string
@@ -75,9 +79,10 @@ type Options struct {
 type Cache struct {
 	options Options
 	// routes maps each cached route to whether it is keyed across regions.
-	routes   map[string]bool
-	flight   singleflight.Group
-	requests apimetric.Int64Counter
+	routes       map[string]bool
+	flight       singleflight.Group
+	requests     apimetric.Int64Counter
+	regionLabels middleware.RegionLabels
 }
 
 // New returns a Cache for options.
@@ -90,7 +95,7 @@ func New(options Options) (*Cache, error) {
 	}
 	requests, err := otel.Meter("sekai-master-api/http").Int64Counter(
 		"sekai_http_cache_requests_total",
-		apimetric.WithDescription("Response cache lookups by route and result (hit, miss, bypass, skip, error)."),
+		apimetric.WithDescription("Response cache lookups by route, region and result (hit, miss, bypass, skip, error)."),
 	)
 	if err != nil {
 		return nil, err
@@ -105,7 +110,7 @@ func New(options Options) (*Cache, error) {
 		}
 		routes[route] = true
 	}
-	return &Cache{options: options, routes: routes, requests: requests}, nil
+	return &Cache{options: options, routes: routes, requests: requests, regionLabels: middleware.NewRegionLabels(options.Regions)}, nil
 }
 
 // Middleware caches the allowlisted routes and passes every other request on.
@@ -124,19 +129,19 @@ func (cache *Cache) handle(c *gin.Context) {
 	region := strings.ToLower(strings.TrimSpace(c.Param("region")))
 	revision, ok, err := cache.revision(ctx, route, region)
 	if err != nil || !ok {
-		cache.bypass(c, route, err)
+		cache.bypass(c, route, region, err)
 		return
 	}
 
 	key := cache.key(route, region, revision, c.Request.URL)
 	raw, found, err := cache.options.Store.Get(ctx, key)
 	if err != nil {
-		cache.bypass(c, route, err)
+		cache.bypass(c, route, region, err)
 		return
 	}
 	if found {
 		if value, decodeErr := decodeEntry(raw); decodeErr == nil {
-			cache.count(ctx, route, "hit")
+			cache.count(ctx, route, region, "hit")
 			writeEntry(c, value, "hit")
 			return
 		}
@@ -152,7 +157,7 @@ func (cache *Cache) handle(c *gin.Context) {
 	if leader {
 		return
 	}
-	cache.count(ctx, route, "miss")
+	cache.count(ctx, route, region, "miss")
 	if value, ok := shared.(*entry); ok && value != nil {
 		writeEntry(c, *value, "miss")
 		return
@@ -172,7 +177,7 @@ func (cache *Cache) fill(c *gin.Context, route, key, region, revision string) *e
 
 	c.Next()
 
-	cache.count(hintCtx, route, "miss")
+	cache.count(hintCtx, route, region, "miss")
 	if recorder.Status() != http.StatusOK || recorder.overflow {
 		return nil
 	}
@@ -199,7 +204,7 @@ func (cache *Cache) fill(c *gin.Context, route, key, region, revision string) *e
 		return value
 	}
 	if err := cache.options.Store.Set(storeCtx, key, encodeEntry(*value), ttl); err != nil {
-		cache.count(hintCtx, route, "error")
+		cache.count(hintCtx, route, region, "error")
 		logging.FromContext(hintCtx).Warnw("response cache store failed", "component", "response-cache", "route", route, "error", err)
 	}
 	return value
@@ -215,12 +220,12 @@ func (cache *Cache) revisionUnchanged(ctx context.Context, route, region, revisi
 	defer cancel()
 	current, ok, err := cache.revision(ctx, route, region)
 	if err != nil {
-		cache.count(ctx, route, "error")
+		cache.count(ctx, route, region, "error")
 		logging.FromContext(ctx).Warnw("response cache revision recheck failed", "component", "response-cache", "route", route, "error", err)
 		return false
 	}
 	if !ok || current != revision {
-		cache.count(ctx, route, "skip")
+		cache.count(ctx, route, region, "skip")
 		return false
 	}
 	return true
@@ -235,20 +240,21 @@ func (cache *Cache) revision(ctx context.Context, route, region string) (string,
 	return cache.options.Revisions.RegionCacheRevision(ctx, region)
 }
 
-func (cache *Cache) bypass(c *gin.Context, route string, err error) {
+func (cache *Cache) bypass(c *gin.Context, route, region string, err error) {
 	result := "bypass"
 	if err != nil {
 		result = "error"
 		logging.FromContext(c.Request.Context()).Warnw("response cache bypassed", "component", "response-cache", "route", route, "error", err)
 	}
-	cache.count(c.Request.Context(), route, result)
+	cache.count(c.Request.Context(), route, region, result)
 	c.Header(HeaderName, "bypass")
 	c.Next()
 }
 
-func (cache *Cache) count(ctx context.Context, route, result string) {
+func (cache *Cache) count(ctx context.Context, route, region, result string) {
 	cache.requests.Add(ctx, 1, apimetric.WithAttributes(
 		attribute.String("route", route),
+		attribute.String("region", cache.regionLabels.Of(region)),
 		attribute.String("result", result),
 	))
 }

@@ -113,6 +113,15 @@ OTEL_EXPORTER_OTLP_INSECURE=true
 LOKI_PUSH_URL=
 ```
 
+`OTEL_EXPORTER_OTLP_ENDPOINT` is the collector's OTLP/HTTP base URL, as in
+the OpenTelemetry specification: the app appends `/v1/metrics` for metrics
+and `/v1/traces` for traces, keeping any base path (`https://gw/otlp` sends
+to `https://gw/otlp/v1/metrics`). A value that already ends in `/v1/metrics`
+or `/v1/traces` has that path replaced, so an older value written for one
+signal also serves the other. Empty keeps the exporter defaults. The value
+must include the scheme (`http://` or `https://`); `alloy:4318` alone is not
+a usable URL.
+
 If TLS is terminated at Alloy or an OTLP gateway:
 
 ```env

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net/url"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -23,6 +24,12 @@ import (
 )
 
 const shutdownTimeout = 5 * time.Second
+
+// OTLP/HTTP signal paths, appended to OTEL_EXPORTER_OTLP_ENDPOINT.
+const (
+	metricsSignalPath = "/v1/metrics"
+	tracesSignalPath  = "/v1/traces"
+)
 
 func Setup(ctx context.Context, cfg config.Config) (func(), error) {
 	if !cfg.OTELEnabled {
@@ -106,25 +113,72 @@ func newResource(ctx context.Context, cfg config.Config) (*resource.Resource, er
 		attributes = append(attributes, attribute.String("service.version", version))
 	}
 
-	res, err := resource.New(
+	// The process detectors of resource.WithProcess, except the owner: it
+	// calls os/user.Current, which fails in a cgo-less image running as a uid
+	// without a passwd entry.
+	return detectResource(
 		ctx,
 		resource.WithFromEnv(),
 		resource.WithHost(),
 		resource.WithOS(),
-		resource.WithProcess(),
+		resource.WithProcessPID(),
+		resource.WithProcessExecutableName(),
+		resource.WithProcessExecutablePath(),
+		resource.WithProcessCommandArgs(),
+		resource.WithProcessRuntimeName(),
+		resource.WithProcessRuntimeVersion(),
+		resource.WithProcessRuntimeDescription(),
 		resource.WithTelemetrySDK(),
 		resource.WithAttributes(attributes...),
 	)
-	if err != nil && !errors.Is(err, resource.ErrPartialResource) {
-		return nil, err
+}
+
+// detectResource builds the resource from options. A detector failure never
+// stops the service: the resource the detectors did produce is kept. The SDK
+// always returns a resource today; the nil check only guards against a
+// future SDK that does not.
+func detectResource(ctx context.Context, options ...resource.Option) (*resource.Resource, error) {
+	res, err := resource.New(ctx, options...)
+	if err != nil {
+		if res == nil {
+			return nil, err
+		}
+		log.Printf("otel resource detection incomplete, continuing with the detected attributes: %v", err)
 	}
 
 	return res, nil
 }
 
+// signalEndpointURL returns the export URL for one signal from
+// OTEL_EXPORTER_OTLP_ENDPOINT, which is a base URL as in the OpenTelemetry
+// specification: signalPath (/v1/metrics or /v1/traces) is appended to its
+// path. A path that already ends in a signal path has it removed first, so a
+// value written for one signal also serves the other. An empty endpoint
+// returns "" (SDK defaults); an unparsable one is returned unchanged for the
+// SDK to report.
+func signalEndpointURL(endpoint string, signalPath string) string {
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint == "" {
+		return ""
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return endpoint
+	}
+
+	base := strings.TrimRight(parsed.Path, "/")
+	for _, suffix := range []string{metricsSignalPath, tracesSignalPath} {
+		base = strings.TrimSuffix(base, suffix)
+	}
+	parsed.Path = strings.TrimRight(base, "/") + signalPath
+	parsed.RawPath = ""
+
+	return parsed.String()
+}
+
 func newTraceExporter(ctx context.Context, cfg config.Config) (sdktrace.SpanExporter, error) {
 	options := make([]otlptracehttp.Option, 0, 2)
-	if endpoint := strings.TrimSpace(cfg.OTELExporterOTLPEndpoint); endpoint != "" {
+	if endpoint := signalEndpointURL(cfg.OTELExporterOTLPEndpoint, tracesSignalPath); endpoint != "" {
 		options = append(options, otlptracehttp.WithEndpointURL(endpoint))
 	}
 	if cfg.OTELExporterOTLPInsecure {
@@ -136,7 +190,7 @@ func newTraceExporter(ctx context.Context, cfg config.Config) (sdktrace.SpanExpo
 
 func newMetricExporter(ctx context.Context, cfg config.Config) (*otlpmetrichttp.Exporter, error) {
 	options := make([]otlpmetrichttp.Option, 0, 2)
-	if endpoint := strings.TrimSpace(cfg.OTELExporterOTLPEndpoint); endpoint != "" {
+	if endpoint := signalEndpointURL(cfg.OTELExporterOTLPEndpoint, metricsSignalPath); endpoint != "" {
 		options = append(options, otlpmetrichttp.WithEndpointURL(endpoint))
 	}
 	if cfg.OTELExporterOTLPInsecure {
