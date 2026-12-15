@@ -128,7 +128,7 @@ the slowest computed read routes in Redis (`cachedRoutes` in
   Redis is never a readiness input. Concurrent misses for one key share one
   handler run.
 - Responses carry `X-Cache: hit`, `miss`, or `bypass`, and
-  `sekai_http_cache_requests_total{route,result}` counts lookups (`skip`
+  `sekai_http_cache_requests_total{route,region,result}` counts lookups (`skip`
   counts a miss not stored because the revision changed).
 - A hit reports the stored validity moment again, so the edge cache headers
   (`EDGE_CACHE_ENABLED`, [api.md](api.md#caching-headers)) bound it like a

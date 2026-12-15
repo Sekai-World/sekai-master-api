@@ -15,7 +15,10 @@ type httpMetrics struct {
 	activeRequests  apimetric.Int64UpDownCounter
 }
 
-func HTTPMetrics() (gin.HandlerFunc, error) {
+// HTTPMetrics records the HTTP server metrics. The request counter carries a
+// region label (RegionLabels) for the configured regions; the duration
+// histogram does not, to keep its series count.
+func HTTPMetrics(regions []string) (gin.HandlerFunc, error) {
 	meter := otel.Meter("sekai-master-api/http")
 
 	requestsTotal, err := meter.Int64Counter(
@@ -44,6 +47,7 @@ func HTTPMetrics() (gin.HandlerFunc, error) {
 		return nil, err
 	}
 
+	regionLabels := NewRegionLabels(regions)
 	instruments := httpMetrics{
 		requestsTotal:   requestsTotal,
 		requestDuration: requestDuration,
@@ -69,7 +73,9 @@ func HTTPMetrics() (gin.HandlerFunc, error) {
 		}
 
 		durationMS := float64(time.Since(start)) / float64(time.Millisecond)
-		instruments.requestsTotal.Add(c.Request.Context(), 1, apimetric.WithAttributes(attributes...))
+		instruments.requestsTotal.Add(c.Request.Context(), 1, apimetric.WithAttributes(
+			append(attributes, attribute.String("region", regionLabels.Request(c)))...,
+		))
 		instruments.requestDuration.Record(c.Request.Context(), durationMS, apimetric.WithAttributes(attributes...))
 	}, nil
 }

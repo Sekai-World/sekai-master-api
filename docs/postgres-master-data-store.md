@@ -581,7 +581,7 @@ A response cache in the public read routes of `serve` and `standalone`:
   21600) and `CACHE_MAX_ENTRY_BYTES` (default 1 MiB). They are new names, so
   the removed `REDIS_*` settings stay removed.
 - **Observability.** The `X-Cache: hit|miss|bypass` header, and
-  `sekai_http_cache_requests_total{route,result}` with `result` one of `hit`,
+  `sekai_http_cache_requests_total{route,region,result}` with `result` one of `hit`,
   `miss`, `bypass`, `skip` (a miss not stored because the revision changed)
   or `error`.
 

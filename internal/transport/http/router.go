@@ -38,7 +38,8 @@ import (
 func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, masterDataSync *usecase.MasterDataSyncUsecase, masterDataEvents *usecase.MasterDataEventHub, startupState *startup.State, lifecycleCtx context.Context, cacheStore responsecache.Store) (*gin.Engine, *systemhandlers.GitHubWebhookHandler, error) {
 	router := gin.New()
 
-	httpMetrics, err := middleware.HTTPMetrics()
+	regions := configuredRegions(cfg)
+	httpMetrics, err := middleware.HTTPMetrics(regions)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -58,7 +59,7 @@ func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, 
 	router.Use(middleware.AccessLog())
 	// With EDGE_CACHE_ENABLED, every answer defaults to no-store, including
 	// the startup gate's and unmatched routes'; nil without it.
-	edge := newEdgeCache(cfg)
+	edge := newEdgeCache(cfg, regions)
 	router.Use(edge.EngineHandlers()...)
 	router.Use(middleware.StartupGate(startupState))
 	router.Use(middleware.RecoveryLog())
@@ -104,6 +105,7 @@ func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, 
 			Revisions:          masterDataSync,
 			Routes:             cachedRoutes,
 			AcrossRegionRoutes: crossRegionCachedRoutes(),
+			Regions:            regions,
 			Build:              version.Version + "+" + version.Commit,
 			TTL:                cfg.CacheTTL,
 			MaxEntryBytes:      cfg.CacheMaxEntryBytes,
@@ -140,15 +142,21 @@ func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, 
 // newEdgeCache returns the edge cache headers when EDGE_CACHE_ENABLED is on,
 // and nil otherwise. Extracted from NewRouter to keep its cognitive
 // complexity within budget.
-func newEdgeCache(cfg config.Config) *edgecache.Edge {
+func newEdgeCache(cfg config.Config, regions []string) *edgecache.Edge {
 	if !cfg.EdgeCacheEnabled {
 		return nil
 	}
+	return edgecache.New(edgecache.Options{Routes: edgeCacheRoutes, Regions: regions})
+}
+
+// configuredRegions returns the region codes of the configured master-data
+// sources (MASTER_DATA_REGIONS).
+func configuredRegions(cfg config.Config) []string {
 	regions := make([]string, 0, len(cfg.MasterDataSources))
 	for region := range cfg.MasterDataSources {
 		regions = append(regions, region)
 	}
-	return edgecache.New(edgecache.Options{Routes: edgeCacheRoutes, Regions: regions})
+	return regions
 }
 
 func isSwaggerEnabledEnv(appEnv string) bool {

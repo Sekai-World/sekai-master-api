@@ -108,6 +108,7 @@ func newTestRouter(t *testing.T, store Store, revisions RevisionSource, respond 
 		Revisions:          revisions,
 		Routes:             []string{"/api/v1/things/:region/list", "/api/v1/things/:region/cross"},
 		AcrossRegionRoutes: []string{"/api/v1/things/:region/cross"},
+		Regions:            []string{"jp", "en"},
 		Build:              "test",
 		TTL:                time.Hour,
 		MaxEntryBytes:      64,
@@ -347,6 +348,12 @@ func useManualMeterReader(t *testing.T) *sdkmetric.ManualReader {
 // cacheResultCounts sums sekai_http_cache_requests_total by result.
 func cacheResultCounts(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
 	t.Helper()
+	return cacheCountsBy(t, reader, "result")
+}
+
+// cacheCountsBy sums sekai_http_cache_requests_total by the label key.
+func cacheCountsBy(t *testing.T, reader *sdkmetric.ManualReader, key attribute.Key) map[string]int64 {
+	t.Helper()
 	var collected metricdata.ResourceMetrics
 	if err := reader.Collect(context.Background(), &collected); err != nil {
 		t.Fatal(err)
@@ -359,12 +366,29 @@ func cacheResultCounts(t *testing.T, reader *sdkmetric.ManualReader) map[string]
 				continue
 			}
 			for _, point := range sum.DataPoints {
-				result, _ := point.Attributes.Value(attribute.Key("result"))
-				counts[result.AsString()] += point.Value
+				value, _ := point.Attributes.Value(key)
+				counts[value.AsString()] += point.Value
 			}
 		}
 	}
 	return counts
+}
+
+// The region label carries only configured regions, so a user-supplied
+// :region cannot add series.
+func TestCacheCountsByConfiguredRegion(t *testing.T) {
+	reader := useManualMeterReader(t)
+	router, _ := newTestRouter(t, newMemoryStore(), &fakeRevisions{revision: "c1@t1", ok: true}, okJSON)
+
+	get(router, "/api/v1/things/jp/list")
+	get(router, "/api/v1/things/JP/list")
+	get(router, "/api/v1/things/en/list")
+	get(router, "/api/v1/things/zz/list")
+
+	want := map[string]int64{"jp": 2, "en": 1, "unknown": 1}
+	if got := cacheCountsBy(t, reader, "region"); len(got) != len(want) || got["jp"] != want["jp"] || got["en"] != want["en"] || got["unknown"] != want["unknown"] {
+		t.Fatalf("counted by region %v, want %v", got, want)
+	}
 }
 
 func TestCacheBoundsTTLByReportedValidity(t *testing.T) {

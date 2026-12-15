@@ -105,7 +105,9 @@ Migration files live in `internal/storage/migrations`.
 
 Logging uses Zap. Configure level with `LOG_LEVEL` (`debug`, `info`, `warn`, `error`). If empty, the default is `debug` outside production and `info` in production.
 
-`OTEL_ENABLED` controls OpenTelemetry metrics initialization. `OTEL_TRACING_ENABLED` controls trace exporter/provider setup and HTTP tracing independently; when omitted it inherits `OTEL_ENABLED` for backward compatibility. Set tracing to `false` when the configured collector does not expose a traces pipeline.
+`OTEL_ENABLED` controls OpenTelemetry metrics initialization. `OTEL_TRACING_ENABLED` controls trace exporter/provider setup and HTTP tracing independently; when omitted it inherits `OTEL_ENABLED` for backward compatibility. Set tracing to `false` when the configured collector does not expose a traces pipeline. `OTEL_EXPORTER_OTLP_ENDPOINT` is a base URL; the signal path is appended (see [App Configuration](production-observability-k3s.md#app-configuration)).
+
+`sekai_http_server_requests_total` and `sekai_http_cache_requests_total` carry a `region` label: a region listed in `MASTER_DATA_REGIONS` that has its GitHub source configured, `unknown` for any other `:region` value, and `none` for a route without `:region`. The `sekai_http_server_request_duration_ms` histogram has no `region` label.
 
 Production observability (metrics, dashboards, log shipping) is deployed on k3s; see [Production Observability on K3s](production-observability-k3s.md).
 
