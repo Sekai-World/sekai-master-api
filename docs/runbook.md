@@ -86,6 +86,36 @@ Master data lives in PostgreSQL (see
 [the store design](postgres-master-data-store.md)); Redis holds no master data
 and is not a readiness input. Flushing or losing Redis needs no action.
 
+### Edge cache looks stale
+
+With `EDGE_CACHE_PURGE_ENABLED=true`, public answers stay at the Cloudflare
+edge for up to a day (live) or a week (catalogue) and are purged by tag after
+each sync that writes new data ([api.md](api.md#purging)). If the site shows
+old data after a successful sync:
+
+1. Check the purge: `sekai_edge_cache_purge_attempts_total{outcome="failed"}`
+   and the control pod's `edge cache purge failed` and `edge cache purge
+   requeued` log lines (a `403` means the API token lacks the zone's Cache
+   Purge permission; failed background purges are retried every 5 minutes).
+   Confirm the flag is set on the control pod as well as the serve pods. If a
+   rollout changed response bodies, check that `master-data` was purged after
+   the serve pods rolled ([release.md](release.md#edge-cache-purge)).
+   A purge that can never succeed keeps requeueing every 5 minutes, so alert
+   on `increase(sekai_edge_cache_purge_attempts_total{outcome="failed"}[30m]) > 0`
+   (not yet in `prometheus-rules.yaml`; add it when purging is enabled).
+2. Purge by hand (admin bearer token required):
+
+   ```sh
+   curl -X POST https://master-api-admin.example.com/api/v1/admin/master-data/edge-cache/purge \
+     -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+     -d '{"regions":["jp"]}'
+   ```
+
+   Leave out the body to purge `master-data`, every answer of this API; do
+   that after a rollout that changes response bodies without a sync.
+3. Verify: the answer lists the purged tags, and a public `GET` of the region
+   shows the new data (the first request after a purge is a cache miss).
+
 ### PostgreSQL restore
 
 - Recovery objective: **RPO ≤ 24h, RTO ≤ 1h** (a daily dump is sufficient for

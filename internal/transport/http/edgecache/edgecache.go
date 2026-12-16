@@ -45,11 +45,23 @@ const (
 	maxBufferBytes = 4 << 20
 )
 
-// Policy is how long the edge may keep a route's 200 answers. A zero Fresh
-// means the route is never cached.
+// Tier names how long the edge may keep a route's 200 answers. Its lifetimes
+// depend on whether the edge is purged after each sync (Options.Purged).
+type Tier uint8
+
+const (
+	// TierNever is a public route that must not be cached.
+	TierNever Tier = iota
+	// TierLive answers change with schedules: events, gachas, virtual lives,
+	// news, versions, and cross-region availability.
+	TierLive
+	// TierCatalogue answers change only with a sync.
+	TierCatalogue
+)
+
+// Policy is the tier of a route's 200 answers.
 type Policy struct {
-	Fresh time.Duration
-	Stale time.Duration
+	Tier Tier
 	// CrossRegion marks a route whose answer depends on other regions' data
 	// or sync state. Its answers are also tagged region-all, so a purge of
 	// any region's tags (which always includes region-all) refreshes them.
@@ -64,17 +76,38 @@ func (policy Policy) AcrossRegions() Policy {
 
 // The tiers.
 var (
-	// Live answers change with schedules: events, gachas, virtual lives,
-	// news, versions, and cross-region availability.
-	Live = Policy{Fresh: time.Minute, Stale: time.Hour}
-	// Catalogue answers change only with a sync.
-	Catalogue = Policy{Fresh: 5 * time.Minute, Stale: 7 * 24 * time.Hour}
-	// Never is a public route that must not be cached.
-	Never = Policy{}
+	Live      = Policy{Tier: TierLive}
+	Catalogue = Policy{Tier: TierCatalogue}
+	Never     = Policy{Tier: TierNever}
 )
 
-func (policy Policy) cacheable() bool {
-	return policy.Fresh > 0
+// Cacheable reports whether the edge may keep the route's 200 answers.
+func (policy Policy) Cacheable() bool {
+	return policy.Tier != TierNever
+}
+
+// Lifetime is the edge max-age (Fresh) and stale-while-revalidate (Stale) of
+// a tier.
+type Lifetime struct {
+	Fresh time.Duration
+	Stale time.Duration
+}
+
+// Lifetimes returns the tier lifetimes. Without a purge after each sync the
+// edge only learns of new data when an answer expires, so freshness is short;
+// with it (EDGE_CACHE_PURGE_ENABLED), a sync purges the region's tags and
+// freshness is long.
+func Lifetimes(purged bool) map[Tier]Lifetime {
+	if purged {
+		return map[Tier]Lifetime{
+			TierLive:      {Fresh: 24 * time.Hour, Stale: 30 * 24 * time.Hour},
+			TierCatalogue: {Fresh: 7 * 24 * time.Hour, Stale: 30 * 24 * time.Hour},
+		}
+	}
+	return map[Tier]Lifetime{
+		TierLive:      {Fresh: time.Minute, Stale: time.Hour},
+		TierCatalogue: {Fresh: 5 * time.Minute, Stale: 7 * 24 * time.Hour},
+	}
 }
 
 // Options configures Middleware.
@@ -84,6 +117,9 @@ type Options struct {
 	// Regions are the configured region codes, lower-cased. Only these are
 	// written into Cache-Tag.
 	Regions []string
+	// Purged selects the long tier lifetimes (Lifetimes): the edge is purged
+	// by tag after each successful region sync.
+	Purged bool
 	// MaxBufferBytes defaults to 4 MiB.
 	MaxBufferBytes int
 	// Now defaults to time.Now.
@@ -92,8 +128,9 @@ type Options struct {
 
 // Edge is the edge cache header middleware.
 type Edge struct {
-	options Options
-	regions map[string]struct{}
+	options   Options
+	regions   map[string]struct{}
+	lifetimes map[Tier]Lifetime
 }
 
 // New returns an Edge for options.
@@ -108,7 +145,7 @@ func New(options Options) *Edge {
 	for _, region := range options.Regions {
 		regions[strings.ToLower(strings.TrimSpace(region))] = struct{}{}
 	}
-	return &Edge{options: options, regions: regions}
+	return &Edge{options: options, regions: regions, lifetimes: Lifetimes(options.Purged)}
 }
 
 // DefaultNoStore marks every answer `Cache-Control: private, no-store`
@@ -156,7 +193,7 @@ func (edge *Edge) handle(c *gin.Context) {
 	}
 
 	c.Header(headerAllowOrigin, "*")
-	if !policy.cacheable() {
+	if !policy.Cacheable() {
 		c.Header(headerCacheControl, cacheControlNoStore)
 		c.Next()
 		return
@@ -218,8 +255,9 @@ func (edge *Edge) setHeaders(c *gin.Context, policy Policy, hint *cachehint.Hint
 // bounded so that neither outlives the moment the handler reported. It
 // reports false when the answer changes within a second.
 func (edge *Edge) lifetime(policy Policy, hint *cachehint.Hint) (int64, int64, bool) {
-	fresh := int64(policy.Fresh / time.Second)
-	stale := int64(policy.Stale / time.Second)
+	lifetime := edge.lifetimes[policy.Tier]
+	fresh := int64(lifetime.Fresh / time.Second)
+	stale := int64(lifetime.Stale / time.Second)
 	until, reported := hint.Until()
 	if !reported {
 		return fresh, stale, true

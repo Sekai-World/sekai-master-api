@@ -214,10 +214,16 @@ Every public `GET` route is classified in `edgeCacheRoutes`
 (`internal/transport/http/public_routes.go`);
 `TestEdgeCacheRoutesClassifyEveryPublicGETRoute` fails for a route that is not.
 
-| Tier | Routes | Edge `max-age` | Edge `stale-while-revalidate` |
+The tier lifetimes depend on `EDGE_CACHE_PURGE_ENABLED` (default `false`),
+which selects them in every role that serves public routes: with it on, the
+role that owns the sync purges the edge after each sync (see "Purging" below),
+so answers can stay fresh much longer. Without the purge the edge only learns
+of new data when an answer expires, so the short lifetimes stay.
+
+| Tier | Routes | Without purge: `max-age` / `stale-while-revalidate` | With purge: `max-age` / `stale-while-revalidate` |
 |---|---|---|---|
-| live | `versions`, `events`, `gachas`, `virtualLives`, `game-news`, `musics/:region/list`, and every `*/regions/:id/availability` route | 60 s | 3600 s |
-| catalogue | every other data route | 300 s | 604800 s (7 days) |
+| live | `versions`, `events`, `gachas`, `virtualLives`, `game-news`, `musics/:region/list`, and every `*/regions/:id/availability` route | 60 s / 3600 s | 86400 s (1 day) / 2592000 s (30 days) |
+| catalogue | every other data route | 300 s / 604800 s (7 days) | 604800 s (7 days) / 2592000 s (30 days) |
 | never | `health` (this pod's state), `build-info` (the serving build) | — | — |
 
 A `200` answer of a live or catalogue route gets:
@@ -242,8 +248,7 @@ A `200` answer of a live or catalogue route gets:
   for cross-region routes; `region-<region>` for routes with a `:region`
   parameter whose lower-cased value is a configured region (any other value
   is never written into the header). Cloudflare strips the header before the
-  client; a later change purges by tag after a region sync, always including
-  `region-all`.
+  client. Tags are lower-case; Cloudflare matches them case-insensitively.
 
 Cross-region routes answer from other regions' data or sync state, and are
 marked `AcrossRegions` in the table: every availability route, `/versions`,
@@ -251,9 +256,9 @@ marked `AcrossRegions` in the table: every availability route, `/versions`,
 `events/:region/:id/detail` (`availableRegions` on the event and its musics,
 and reward boxes that fall back to JP), `events/:region/:id/musics`
 (`availableRegions`), and `events/:region/:id/rewards` (reward boxes that fall
-back to JP). They are in the live tier: after another region's sync they can
-lag by up to 60 s, plus one stale answer while the edge revalidates, until a
-purge of `region-all`.
+back to JP). They are in the live tier. Every purge after a sync includes
+`region-all`, so another region's sync refreshes them too; without the purge
+they can lag by up to 60 s, plus one stale answer while the edge revalidates.
 
 Every other answer gets `Cache-Control: private, no-store`: any status but
 `200` of a classified route, a region that is not ready, a never route, and
@@ -269,6 +274,86 @@ edge-cached answer is served to every origin. Only simple cross-origin `GET`
 requests are supported: `OPTIONS` is not answered (it returns `404`), so a
 request that needs a preflight (custom headers, other methods) fails. No other
 route carries CORS headers.
+
+### Purging
+
+With `EDGE_CACHE_PURGE_ENABLED=true`, the role that owns the sync lifecycle
+(`standalone` or `control`, never `serve`) purges Cloudflare's cache by tag
+(`POST /client/v4/zones/<zone>/purge_cache`). With long lifetimes a missed
+purge is days of stale answers and an extra purge is one cheap request, so it
+purges whenever a region's answers may have changed:
+
+- after every region run that got as far as saving its `running` status,
+  whatever the outcome. A run that reached the store write (success, a
+  failure after the write started, where two commits may be mixed, or a
+  `success` status that could not be saved) purges the region's tags. A run
+  that stopped before writing (a load failure, or the rate-limit fallback,
+  which only re-saves the previous `success` status) purges only
+  `region-all`: its sync state changed (`success` → `failed` changes
+  availability answers), but the region's stored data and its edge copies
+  are still correct;
+- after a skip (commit or versions manifest unchanged) that rebuilt derived
+  data (relation indexes, list projections);
+- after a skip when the region's latest status before the run was not
+  `success`, since that earlier run may have rewritten the store without its
+  purge being sent;
+- once when the process starts: `master-data` and the extra tags, covering a
+  purge lost with the previous process (killed before it was sent, dropped at
+  shutdown) and a rollout of the control role;
+- once more for the same tags, no earlier than 60 s after the tag's latest
+  purge, for every purge above except the startup one: an answer a serve pod
+  computed from the old data and returned after the first purge would
+  otherwise stay at the edge. A follow-up goes out only when due, merged with
+  whatever else is ready then.
+
+A region purge sends `region-<region>`, `region-all`, and every tag in
+`EDGE_CACHE_PURGE_EXTRA_TAGS`; a purge for a run that wrote nothing sends
+`region-all` only, so the region's own answers and what the extra tags name
+stay at the edge. Only a skip after a `success` latest status
+that rebuilt nothing sends no purge.
+
+- Purges run in the background and never block or fail the sync.
+- Tags that arrive within 10 s of the first are merged, de-duplicated, into
+  one request (at most 100 tags; more are split), together with any requeued
+  tags and follow-ups that are due.
+- Every request, retries and manual purges included, waits for a slot at
+  least 15 s after the previous one, so one process sends at most 4 requests
+  a minute (Cloudflare's free plan allows 5 per account). The limit is per
+  process: a manual purge on another pod is not counted.
+- A network error, `429`, `5xx`, or a `200` whose body has `"success": false`
+  is retried, up to 4 attempts in all, after 2 s, 4 s, then 8 s (at most
+  60 s), or after `Retry-After` when that is longer. Another `4xx` is not
+  retried. A background purge whose attempts all fail (or that runs past 3
+  minutes) is kept and tried again every 5 minutes until it succeeds, even
+  when it can never succeed (a `403` from a token without the Cache Purge
+  permission keeps requeueing, with an error log each time, until the token
+  is fixed); see the runbook for the alert. Tags that arrive meanwhile still
+  go out after their own 10 s window. The pending tags are a set, so memory
+  stays bounded.
+- `sekai_edge_cache_purge_attempts_total{trigger,outcome}` counts attempts:
+  `trigger` is `background` or `manual`; `outcome` is `success`, `retry`
+  (failed and retried), or `failed` (given up for now: requeued, dropped at
+  shutdown, or answered to the admin). A failed purge is also logged as
+  `edge cache purge failed`. The API token is never logged.
+- On shutdown, once the sync workers have stopped, everything pending is sent
+  at once with a fresh context that ends at the shutdown deadline
+  (`SHUTDOWN_TIMEOUT_SECONDS`) or after 10 s, whichever is first; with no time
+  left it is dropped at once. Follow-ups not yet due are dropped. A flush
+  right after another purge waits for the 15 s request slot, longer than the
+  10 s grace, so it is usually dropped. What is not sent is counted as
+  `failed` when a send was cut short; the purge at the next start covers
+  everything dropped.
+
+An admin can purge by hand with
+`POST /api/v1/admin/master-data/edge-cache/purge` (see "Admin Endpoints").
+
+`EDGE_CACHE_PURGE_ENABLED` must be set on the serving roles and on the role
+that owns the sync alike: long lifetimes without the purge keep old answers
+at the edge for up to 7 days. The startup purge runs in the control process
+only, possibly before the serve pods have rolled, so a rollout that changes
+response bodies needs a manual purge of `master-data` once every serve pod
+runs the new build. Enable and disable order, and the rollout step, are in
+[release.md](release.md#edge-cache-purge).
 
 ## Response Time Header
 
@@ -295,6 +380,17 @@ Bearer token from the configured OIDC provider is required.
 - `GET /api/v1/admin/master-data/status`
 - `POST /api/v1/admin/master-data/sync`
 - `POST /api/v1/admin/master-data/sync/force`
+- `POST /api/v1/admin/master-data/edge-cache/purge`: purges the Cloudflare
+  edge cache by tag. The optional body `{"regions": ["jp"]}` purges
+  `region-<region>` for each region and `region-all`; an empty body or no
+  regions purges `master-data` (every answer of this API). Both add
+  `EDGE_CACHE_PURGE_EXTRA_TAGS`. It answers `{"status":"ok","tags":[...]}`
+  with the purged tags, `400 INVALID_REQUEST` for a region that is not
+  configured, `503 EDGE_CACHE_PURGE_DISABLED` when purging is not configured
+  in this role, and `502 EDGE_CACHE_PURGE_FAILED` when Cloudflare still
+  refuses after the retries (a manual purge is not requeued). The body is at
+  most 4 KiB and 32 regions; an empty body, chunked or not, means no regions.
+  It shares the rate limit above, so it can take up to 45 s.
 
 The SSE endpoint `GET /api/v1/admin/master-data/events` is under the admin path and remains authentication-protected. The dashboard SSE connection may pass `access_token` as a query parameter.
 

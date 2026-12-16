@@ -155,6 +155,79 @@ func TestLoadEdgeCacheSetting(t *testing.T) {
 	}
 }
 
+func TestLoadEdgeCachePurgeSettings(t *testing.T) {
+	for _, key := range []string{"EDGE_CACHE_PURGE_ENABLED", "EDGE_CACHE_PURGE_ZONE_ID", "EDGE_CACHE_PURGE_API_TOKEN", "EDGE_CACHE_PURGE_EXTRA_TAGS", "EDGE_CACHE_PURGE_API_BASE_URL"} {
+		t.Setenv(key, "")
+	}
+	cfg := Load()
+	if cfg.EdgeCachePurgeEnabled || cfg.EdgeCachePurgeZoneID != "" || cfg.EdgeCachePurgeAPIToken != "" || len(cfg.EdgeCachePurgeExtraTags) != 0 || cfg.EdgeCachePurgeAPIBaseURL != DefaultEdgeCachePurgeAPIBaseURL {
+		t.Fatalf("defaults = enabled %v zone %q token set %v tags %v base %q", cfg.EdgeCachePurgeEnabled, cfg.EdgeCachePurgeZoneID, cfg.EdgeCachePurgeAPIToken != "", cfg.EdgeCachePurgeExtraTags, cfg.EdgeCachePurgeAPIBaseURL)
+	}
+
+	t.Setenv("EDGE_CACHE_PURGE_ENABLED", "true")
+	t.Setenv("EDGE_CACHE_PURGE_ZONE_ID", " zone-placeholder ")
+	t.Setenv("EDGE_CACHE_PURGE_API_TOKEN", " token-placeholder ")
+	t.Setenv("EDGE_CACHE_PURGE_EXTRA_TAGS", " Site-Pages, ,site-pages,OTHER ")
+	t.Setenv("EDGE_CACHE_PURGE_API_BASE_URL", "http://127.0.0.1:9999/client/v4/")
+	cfg = Load()
+	if !cfg.EdgeCachePurgeEnabled || cfg.EdgeCachePurgeZoneID != "zone-placeholder" || cfg.EdgeCachePurgeAPIToken != "token-placeholder" || cfg.EdgeCachePurgeAPIBaseURL != "http://127.0.0.1:9999/client/v4" {
+		t.Fatalf("overrides = enabled %v zone %q base %q", cfg.EdgeCachePurgeEnabled, cfg.EdgeCachePurgeZoneID, cfg.EdgeCachePurgeAPIBaseURL)
+	}
+	if got := strings.Join(cfg.EdgeCachePurgeExtraTags, ","); got != "site-pages,other" {
+		t.Fatalf("extra tags = %q, want trimmed, lower-cased, de-duplicated site-pages,other", got)
+	}
+}
+
+func TestValidateEdgeCachePurgePerRole(t *testing.T) {
+	complete := Config{EdgeCachePurgeEnabled: true, EdgeCachePurgeZoneID: "zone", EdgeCachePurgeAPIToken: "token", EdgeCachePurgeAPIBaseURL: DefaultEdgeCachePurgeAPIBaseURL}
+	withoutCredentials := Config{EdgeCachePurgeEnabled: true, EdgeCachePurgeAPIBaseURL: DefaultEdgeCachePurgeAPIBaseURL}
+	for _, tc := range []struct {
+		name    string
+		cfg     Config
+		role    AppRole
+		wantErr string
+	}{
+		{"disabled needs nothing", Config{}, AppRoleControl, ""},
+		{"serve needs no credentials", withoutCredentials, AppRoleServe, ""},
+		{"control complete", complete, AppRoleControl, ""},
+		{"standalone complete", complete, AppRoleStandalone, ""},
+		{"control without credentials", withoutCredentials, AppRoleControl, "EDGE_CACHE_PURGE_ZONE_ID and EDGE_CACHE_PURGE_API_TOKEN"},
+		{"standalone without token", Config{EdgeCachePurgeEnabled: true, EdgeCachePurgeZoneID: "zone", EdgeCachePurgeAPIBaseURL: DefaultEdgeCachePurgeAPIBaseURL}, AppRoleStandalone, "requires EDGE_CACHE_PURGE_API_TOKEN"},
+		{"control without base url", Config{EdgeCachePurgeEnabled: true, EdgeCachePurgeZoneID: "zone", EdgeCachePurgeAPIToken: "secret-token-value"}, AppRoleControl, "EDGE_CACHE_PURGE_API_BASE_URL"},
+		{"http base url", withBaseURL(complete, "http://api.cloudflare.example/client/v4"), AppRoleControl, "must use https"},
+		{"relative base url", withBaseURL(complete, "/client/v4"), AppRoleControl, "absolute https URL"},
+		{"other scheme", withBaseURL(complete, "ftp://api.cloudflare.example"), AppRoleControl, "must use https"},
+		{"https base url", withBaseURL(complete, "https://api.cloudflare.example/client/v4"), AppRoleControl, ""},
+		{"http loopback ip", withBaseURL(complete, "http://127.0.0.1:8080/client/v4"), AppRoleControl, ""},
+		{"http loopback ipv6", withBaseURL(complete, "http://[::1]:8080"), AppRoleStandalone, ""},
+		{"http localhost", withBaseURL(complete, "http://localhost:8080"), AppRoleControl, ""},
+		{"serve ignores the base url", withBaseURL(withoutCredentials, "http://api.cloudflare.example"), AppRoleServe, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.cfg
+			cfg.Role = tc.role
+			err := cfg.ValidateEdgeCachePurge()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("ValidateEdgeCachePurge() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("ValidateEdgeCachePurge() = %v, want an error naming %s", err, tc.wantErr)
+			}
+			if cfg.EdgeCachePurgeAPIToken != "" && strings.Contains(err.Error(), cfg.EdgeCachePurgeAPIToken) {
+				t.Fatalf("error %q leaks the token", err)
+			}
+		})
+	}
+}
+
+func withBaseURL(cfg Config, baseURL string) Config {
+	cfg.EdgeCachePurgeAPIBaseURL = baseURL
+	return cfg
+}
+
 func TestValidateDatabaseDriverAcceptsOnlyPostgres(t *testing.T) {
 	for _, driver := range []string{"", "pgx", "PGX", " postgres ", "postgresql"} {
 		if err := (Config{DatabaseDriverName: driver}).ValidateDatabaseDriver(); err != nil {
