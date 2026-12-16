@@ -516,6 +516,7 @@ type GachaBannerResponse struct {
 	Name            any `json:"name,omitempty"`
 	AssetbundleName any `json:"assetbundleName,omitempty"`
 	StartAt         any `json:"startAt,omitempty"`
+	EndAt           any `json:"endAt,omitempty"`
 }
 
 type CardGachaResponse struct {

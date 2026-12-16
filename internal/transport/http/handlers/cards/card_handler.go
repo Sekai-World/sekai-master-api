@@ -1454,10 +1454,14 @@ func (handler *CardHandler) buildCardDetailEvents(ctx context.Context, region st
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errCardEventBonusQuery, err)
 	}
+	storyUnits, err := shared.LoadEventStoryUnits(ctx, handler.masterDataSync, region, cardEventIDs(records))
+	if err != nil {
+		return nil, err
+	}
 
 	items := make([]map[string]any, 0, len(records))
 	for _, record := range records {
-		item, err := handler.buildCardEventItem(ctx, region, card, record, bonusData)
+		item, err := handler.buildCardEventItem(ctx, region, card, record, bonusData, storyUnits)
 		if err != nil {
 			return nil, err
 		}
@@ -1466,7 +1470,18 @@ func (handler *CardHandler) buildCardDetailEvents(ctx context.Context, region st
 	return items, nil
 }
 
-func (handler *CardHandler) buildCardEventItem(ctx context.Context, region string, card map[string]any, record map[string]any, bonusData cardEventBonusData) (map[string]any, error) {
+// cardEventIDs returns the event IDs of a card's event rows.
+func cardEventIDs(records []map[string]any) []string {
+	eventIDs := make([]string, 0, len(records))
+	for _, record := range records {
+		if eventID := shared.NormalizeAnyID(record["eventId"]); eventID != "" {
+			eventIDs = append(eventIDs, eventID)
+		}
+	}
+	return eventIDs
+}
+
+func (handler *CardHandler) buildCardEventItem(ctx context.Context, region string, card map[string]any, record map[string]any, bonusData cardEventBonusData, storyUnits map[string]string) (map[string]any, error) {
 	item, err := shared.BuildRecordWithReleaseConditionResult(ctx, handler.masterDataSync, region, record)
 	if err != nil {
 		return nil, err
@@ -1482,11 +1497,14 @@ func (handler *CardHandler) buildCardEventItem(ctx context.Context, region strin
 		return nil, err
 	}
 	if found {
-		eventSummary := make(map[string]any, 7)
-		for _, key := range []string{"id", "name", "eventType", "assetbundleName", "startAt", "aggregateAt", "closedAt"} {
+		eventSummary := make(map[string]any, 9)
+		for _, key := range []string{"id", "name", "eventType", "assetbundleName", "startAt", "aggregateAt", "closedAt", "virtualLiveId"} {
 			if value, ok := eventRecord[key]; ok {
 				eventSummary[key] = value
 			}
+		}
+		if unit := shared.EventUnitCode(eventRecord, storyUnits[eventID]); unit != "" {
+			eventSummary["unit"] = unit
 		}
 		item["event"] = eventSummary
 	}
@@ -1522,8 +1540,8 @@ func (handler *CardHandler) cardPickupGachas(ctx context.Context, region string,
 
 	gachas := make([]map[string]any, 0, len(matches[0]))
 	for _, gacha := range matches[0] {
-		summary := make(map[string]any, 4)
-		for _, key := range []string{"id", "name", "assetbundleName", "startAt"} {
+		summary := make(map[string]any, 5)
+		for _, key := range []string{"id", "name", "assetbundleName", "startAt", "endAt"} {
 			if value, ok := gacha[key]; ok {
 				summary[key] = value
 			}

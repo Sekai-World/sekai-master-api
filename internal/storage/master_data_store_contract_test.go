@@ -27,6 +27,7 @@ type contractStore interface {
 	ListAll(ctx context.Context, region string, entity string) ([]map[string]any, error)
 	ListByPage(ctx context.Context, region string, entity string, page int, pageSize int) ([]map[string]any, int, error)
 	ListByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) ([][]map[string]any, error)
+	ListKeysByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) ([][]string, error)
 	LoadProjection(ctx context.Context, region string, entity string) (*masterdata.Projection, error)
 	HasEntityRecords(ctx context.Context, region string, entity string) (bool, error)
 	EnsureDerivedEntityData(ctx context.Context, region string) ([]string, error)
@@ -139,9 +140,11 @@ func contractPayload(t *testing.T) map[string]any {
 		),
 		"gachas.json": []any{
 			map[string]any{"id": float64(20), "gachaType": "ceil", "name": "second gacha", "startAt": float64(1700000000000),
-				"gachaPickups": []any{map[string]any{"id": float64(1), "cardId": float64(2)}, map[string]any{"id": float64(2), "cardId": float64(3)}}},
+				"gachaPickups": []any{map[string]any{"id": float64(1), "cardId": float64(2)}, map[string]any{"id": float64(2), "cardId": float64(3)}},
+				"gachaDetails": []any{map[string]any{"id": float64(1), "cardId": float64(1)}, map[string]any{"id": float64(2), "cardId": float64(2)}, map[string]any{"id": float64(3), "cardId": float64(3)}}},
 			map[string]any{"id": float64(10), "gachaType": "normal", "name": "first gacha", "startAt": float64(1600000000000),
-				"gachaPickups": []any{map[string]any{"id": float64(3), "cardId": float64(1)}}},
+				"gachaPickups": []any{map[string]any{"id": float64(3), "cardId": float64(1)}},
+				"gachaDetails": []any{map[string]any{"id": float64(4), "cardId": float64(1)}}},
 			"not a record",
 		},
 		"musicVocals.json": rawRecords(t, musicVocals...),
@@ -242,6 +245,17 @@ func TestStoreContractReads(t *testing.T) {
 		}
 		if _, err := store.ListByIndex(ctx, "jp", "cards", "characterId", [][]any{{1}}); !errors.Is(err, ErrUnknownIndex) {
 			t.Fatalf("unknown index error = %v", err)
+		}
+
+		gachaKeys, err := store.ListKeysByIndex(ctx, "jp", "gachas", "gachaDetails.cardId", [][]any{{1}, {3}, {99}, {nil}})
+		if err != nil || !reflect.DeepEqual(gachaKeys, [][]string{{"20", "10"}, {"20"}, {}, nil}) {
+			t.Fatalf("ListKeysByIndex gachas = %#v %v", gachaKeys, err)
+		}
+		if absentKeys, err := store.ListKeysByIndex(ctx, "jp", "virtuallives", "virtualLiveCharacters.gameCharacterUnitId", [][]any{{1}}); err != nil || !reflect.DeepEqual(absentKeys, [][]string{{}}) {
+			t.Fatalf("ListKeysByIndex absent entity = %#v %v", absentKeys, err)
+		}
+		if _, err := store.ListKeysByIndex(ctx, "jp", "cards", "characterId", [][]any{{1}}); !errors.Is(err, ErrUnknownIndex) {
+			t.Fatalf("unknown key index error = %v", err)
 		}
 
 		projection, err := store.LoadProjection(ctx, "jp", "cards")
@@ -353,7 +367,11 @@ func TestStoreContractRebuildsStaleDerivedData(t *testing.T) {
 			t.Fatalf("store region: %v", err)
 		}
 		wantEpisodes, _ := store.ListByIndex(ctx, "jp", "cardepisodes", "cardId", [][]any{{1}, {2}})
+		wantEpisodeKeys, _ := store.ListKeysByIndex(ctx, "jp", "cardepisodes", "cardId", [][]any{{1}, {2}})
 		wantProjection, _ := store.LoadProjection(ctx, "jp", "cards")
+		if !reflect.DeepEqual(wantEpisodeKeys, [][]string{{"11", "12"}, {"21"}}) {
+			t.Fatalf("episode keys = %#v", wantEpisodeKeys)
+		}
 
 		backend.markDerivedDataStale(t, store, "jp", "cardepisodes")
 		backend.markDerivedDataStale(t, store, "jp", "cards")
@@ -361,6 +379,9 @@ func TestStoreContractRebuildsStaleDerivedData(t *testing.T) {
 		// Reads stay correct by scanning until the data is rebuilt.
 		if got, err := store.ListByIndex(ctx, "jp", "cardepisodes", "cardId", [][]any{{1}, {2}}); err != nil || !reflect.DeepEqual(got, wantEpisodes) {
 			t.Fatalf("stale index read = %v %v", got, err)
+		}
+		if got, err := store.ListKeysByIndex(ctx, "jp", "cardepisodes", "cardId", [][]any{{1}, {2}}); err != nil || !reflect.DeepEqual(got, wantEpisodeKeys) {
+			t.Fatalf("stale index key read = %v %v", got, err)
 		}
 		if got, err := store.LoadProjection(ctx, "jp", "cards"); err != nil || !reflect.DeepEqual(got, wantProjection) {
 			t.Fatalf("stale projection read = %v %v", got, err)

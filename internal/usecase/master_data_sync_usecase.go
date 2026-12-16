@@ -63,6 +63,12 @@ type MasterDataCacheIndexReader interface {
 	ListByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) ([][]map[string]any, error)
 }
 
+// MasterDataCacheIndexKeyReader reads the storage keys a relation index posts
+// for each lookup, without reading the records.
+type MasterDataCacheIndexKeyReader interface {
+	ListKeysByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) ([][]string, error)
+}
+
 // MasterDataCacheProjectionReader reads the list projections built at sync
 // time (see masterdata.ProjectionFields).
 type MasterDataCacheProjectionReader interface {
@@ -2178,6 +2184,47 @@ func (usecase *MasterDataSyncUsecase) ListByIndex(ctx context.Context, region st
 		for _, record := range records {
 			if slices.Contains(masterdata.IndexKeys(record, index), key) {
 				results[position] = append(results[position], record)
+			}
+		}
+	}
+	return results, nil
+}
+
+// ListKeysByIndex returns, for each lookup, the storage keys of the records
+// whose indexed fields equal the lookup's values, in stored order, without
+// reading the records. Keys match the keys of entity's list projection. A
+// cache without key reads is scanned, which only test doubles rely on.
+func (usecase *MasterDataSyncUsecase) ListKeysByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) ([][]string, error) {
+	ctx, span := tracing.StartSpan(ctx, "master_data.list_keys_by_index", attribute.String("region", strings.ToLower(strings.TrimSpace(region))), attribute.String("entity", strings.ToLower(strings.TrimSpace(entity))), attribute.String("index", index), attribute.Int("request.count", len(lookups)))
+	var err error
+	defer func() {
+		tracing.EndSpan(span, err)
+	}()
+
+	results := make([][]string, len(lookups))
+	if usecase.cache == nil {
+		return results, nil
+	}
+	if reader, ok := usecase.cache.(MasterDataCacheIndexKeyReader); ok {
+		results, err = reader.ListKeysByIndex(ctx, region, entity, index, lookups)
+		return results, err
+	}
+
+	var records []map[string]any
+	records, err = usecase.cache.ListAll(ctx, region, entity)
+	if err != nil {
+		return nil, err
+	}
+	for position, lookup := range lookups {
+		key, ok := masterdata.IndexLookupKey(lookup...)
+		if !ok {
+			continue
+		}
+		results[position] = make([]string, 0)
+		for _, record := range records {
+			if slices.Contains(masterdata.IndexKeys(record, index), key) {
+				recordKey, _ := masterdata.CanonicalKeyPart(record["id"])
+				results[position] = append(results[position], recordKey)
 			}
 		}
 	}

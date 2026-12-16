@@ -2050,7 +2050,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Comma-separated character IDs; the outfit must have at least one of them",
+                        "description": "Comma-separated character IDs; the outfit must have a costume of at least one of them. Most shop and gacha outfits have a version for each of the 20 unit characters, so one unit character matches about 60% of outfits.",
                         "name": "character_id",
                         "in": "query"
                     },
@@ -2565,6 +2565,12 @@ const docTemplate = `{
                         "type": "string",
                         "description": "Event type filter (comma-separated values)",
                         "name": "event_type",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Comma-separated card attributes (cute|cool|pure|happy|mysterious); keeps events whose deck bonus (eventDeckBonuses.cardAttr) is one of them. World Link events have no attribute bonus and never match.",
+                        "name": "attr",
                         "in": "query"
                     },
                     {
@@ -3172,6 +3178,12 @@ const docTemplate = `{
                         "type": "boolean",
                         "description": "Only include gachas active now (startAt \u003c= now \u003c= endAt)",
                         "name": "ongoing",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Comma-separated card IDs; keeps gachas whose pool (gachaDetails) or pick-ups (gachaPickups) contain any of them",
+                        "name": "card_id",
                         "in": "query"
                     },
                     {
@@ -6313,6 +6325,12 @@ const docTemplate = `{
                         "description": "Comma-separated virtual live types (OR within parameter, AND combined with other filters)",
                         "name": "virtual_live_type",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Comma-separated game character IDs; keeps virtual lives where any of them performs (virtualLiveCharacters, through gameCharacterUnits)",
+                        "name": "character",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -8355,6 +8373,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "assetbundleName": {},
+                "endAt": {},
                 "id": {},
                 "name": {},
                 "startAt": {}

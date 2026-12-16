@@ -12,10 +12,11 @@ import (
 var ErrReadFailed = errors.New("store read failed")
 
 // FailingReadCache wraps a fake master-data cache and fails every read of
-// FailEntity, and the list reads (ListAll, ListByIndex, LoadProjection) of
-// FailList. Other reads go to the wrapped cache. Batch, index, projection,
-// key and entity reads the wrapped cache lacks are answered the way the
-// usecase answers them for such a cache, so wrapping changes no read path.
+// FailEntity, and the list reads (ListAll, ListByIndex, ListKeysByIndex,
+// LoadProjection) of FailList. Other reads go to the wrapped cache. Batch,
+// index, projection, key and entity reads the wrapped cache lacks are
+// answered the way the usecase answers them for such a cache, so wrapping
+// changes no read path.
 type FailingReadCache struct {
 	usecase.MasterDataCache
 	FailEntity string
@@ -69,6 +70,13 @@ func (cache *FailingReadCache) ListByIndex(ctx context.Context, region string, e
 		return nil, ErrReadFailed
 	}
 	return cache.inner().ListByIndex(ctx, region, entity, index, lookups)
+}
+
+func (cache *FailingReadCache) ListKeysByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) ([][]string, error) {
+	if cache.failsList(entity) {
+		return nil, ErrReadFailed
+	}
+	return cache.inner().ListKeysByIndex(ctx, region, entity, index, lookups)
 }
 
 func (cache *FailingReadCache) LoadProjection(ctx context.Context, region string, entity string) (*masterdata.Projection, error) {

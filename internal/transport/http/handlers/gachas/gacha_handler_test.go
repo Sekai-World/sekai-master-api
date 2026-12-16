@@ -1012,3 +1012,74 @@ func TestGachaListReadsTheGachaProjection(t *testing.T) {
 		t.Fatalf("expected projection reads and no full gachas read, got projection=%v list=%v", cache.projectionCalls, cache.listAllCalls)
 	}
 }
+
+// keyIndexGachaCache also answers index-key reads from the fake's lists, as
+// the PostgreSQL store does without reading records.
+type keyIndexGachaCache struct {
+	*projectionGachaCache
+	keyIndexCalls []string
+}
+
+func (cache *keyIndexGachaCache) ListKeysByIndex(_ context.Context, region string, entity string, index string, lookups [][]any) ([][]string, error) {
+	cache.keyIndexCalls = append(cache.keyIndexCalls, entity+":"+index)
+	results := make([][]string, len(lookups))
+	for position, lookup := range lookups {
+		key, _ := masterdata.IndexLookupKey(lookup...)
+		results[position] = []string{}
+		for _, record := range cache.listByEntity[region][entity] {
+			for _, recordIndexKey := range masterdata.IndexKeys(record, index) {
+				if recordIndexKey == key {
+					recordKey, _ := masterdata.CanonicalKeyPart(record["id"])
+					results[position] = append(results[position], recordKey)
+					break
+				}
+			}
+		}
+	}
+	return results, nil
+}
+
+func TestGachaListFiltersByCardInPoolOrPickups(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cache := &keyIndexGachaCache{projectionGachaCache: &projectionGachaCache{fakeGachaHandlerCache: newGachaListTestCache([]map[string]any{
+		{"id": 1, "name": "pool only", "startAt": 3000, "endAt": 4000,
+			"gachaDetails": []any{map[string]any{"cardId": 10}, map[string]any{"cardId": 11}}},
+		{"id": 2, "name": "pickup", "startAt": 1000, "endAt": 2000,
+			"gachaDetails": []any{map[string]any{"cardId": 10}}, "gachaPickups": []any{map[string]any{"cardId": 10}}},
+		{"id": 3, "name": "pickup outside pool", "startAt": 2000, "endAt": 3000,
+			"gachaDetails": []any{map[string]any{"cardId": 12}}, "gachaPickups": []any{map[string]any{"cardId": 13}}},
+	})}}
+	statusStore := &fakeGachaHandlerStatusStore{statuses: []masterdata.SyncStatus{{Region: "jp", Status: "success"}}}
+	router := newGachaTestRouter(NewGachaHandler(usecase.NewMasterDataSyncUsecase(nil, nil, cache, statusStore, nil, 1)))
+
+	for _, testCase := range []struct {
+		query string
+		want  []any
+	}{
+		{query: "card_id=10", want: []any{1.0, 2.0}},
+		{query: "card_id=11,13", want: []any{1.0, 3.0}},
+		{query: "card_id=10&sort_by=startAt", want: []any{2.0, 1.0}},
+		{query: "card_id=10&page=2&page_size=1", want: []any{2.0}},
+		{query: "card_id=99", want: []any{}},
+	} {
+		resp := serveGachaRequest(router, "/api/v1/gachas/jp/list?"+testCase.query)
+		assertGachaStatus(t, resp, http.StatusOK)
+		body := decodeGachaListResponse(t, resp)
+		got := make([]any, 0, len(body.Items))
+		for _, item := range body.Items {
+			if _, leaked := item["gachaDetails"]; leaked {
+				t.Fatalf("expected list items without detail fields, got %v", item)
+			}
+			got = append(got, item["id"])
+		}
+		if !reflect.DeepEqual(got, testCase.want) {
+			t.Fatalf("%s: got ids %v, want %v", testCase.query, got, testCase.want)
+		}
+	}
+	if len(cache.listAllCalls) != 0 {
+		t.Fatalf("expected no full gachas read, got %v", cache.listAllCalls)
+	}
+
+	assertGachaStatus(t, serveGachaRequest(router, "/api/v1/gachas/jp/list?card_id=abc"), http.StatusBadRequest)
+}

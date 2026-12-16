@@ -2616,3 +2616,47 @@ func requireNoError(t *testing.T, err error) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestEventListEndpointFiltersByDeckBonusAttr(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cache := &fakeEventHandlerCache{
+		listByEntity: map[string]map[string][]map[string]any{
+			"jp": {
+				"events": {
+					{"id": 101, "name": "Cute marathon", "eventType": "marathon"},
+					{"id": 102, "name": "Cool carnival", "eventType": "cheerful_carnival"},
+					{"id": 103, "name": "World Link", "eventType": "world_bloom"},
+					{"id": 104, "name": "Cute again", "eventType": "marathon"},
+				},
+				"eventdeckbonuses": {
+					{"id": 1, "eventId": 101, "gameCharacterUnitId": 1, "cardAttr": "cute", "bonusRate": 50.0},
+					{"id": 2, "eventId": 101, "cardAttr": "cute", "bonusRate": 25.0},
+					{"id": 3, "eventId": 102, "cardAttr": "cool", "bonusRate": 25.0},
+					{"id": 4, "eventId": 103, "gameCharacterUnitId": 1, "bonusRate": 25.0},
+					{"id": 5, "eventId": 104, "cardAttr": "cute", "bonusRate": 25.0},
+				},
+			},
+		},
+	}
+	router := gin.New()
+	router.GET("/api/v1/events/:region/list", newReadyEventHandler(cache).List)
+
+	for _, testCase := range []struct {
+		query string
+		want  []float64
+	}{
+		{query: "attr=cute", want: []float64{101, 104}},
+		{query: "attr=Cute,cool", want: []float64{101, 102, 104}},
+		{query: "attr=cute&event_type=marathon&name=again", want: []float64{104}},
+		{query: "attr=cute&sort_by=id&sort_order=desc", want: []float64{104, 101}},
+		{query: "attr=mysterious", want: []float64{}},
+	} {
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/v1/events/jp/list?"+testCase.query, nil))
+		if resp.Code != http.StatusOK {
+			t.Fatalf("%s: expected 200, got %d: %s", testCase.query, resp.Code, resp.Body.String())
+		}
+		assertResponseItemOrder(t, resp.Body.Bytes(), testCase.want)
+	}
+}

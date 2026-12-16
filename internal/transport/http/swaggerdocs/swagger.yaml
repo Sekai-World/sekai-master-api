@@ -1147,6 +1147,7 @@ definitions:
   shared.GachaBannerResponse:
     properties:
       assetbundleName: {}
+      endAt: {}
       id: {}
       name: {}
       startAt: {}
@@ -4699,8 +4700,10 @@ paths:
         in: query
         name: name
         type: string
-      - description: Comma-separated character IDs; the outfit must have at least
-          one of them
+      - description: Comma-separated character IDs; the outfit must have a costume
+          of at least one of them. Most shop and gacha outfits have a version for
+          each of the 20 unit characters, so one unit character matches about 60%
+          of outfits.
         in: query
         name: character_id
         type: string
@@ -5284,6 +5287,12 @@ paths:
         in: query
         name: event_type
         type: string
+      - description: Comma-separated card attributes (cute|cool|pure|happy|mysterious);
+          keeps events whose deck bonus (eventDeckBonuses.cardAttr) is one of them.
+          World Link events have no attribute bonus and never match.
+        in: query
+        name: attr
+        type: string
       - description: Include spoiler content
         in: query
         name: spoiler
@@ -5450,6 +5459,11 @@ paths:
         in: query
         name: ongoing
         type: boolean
+      - description: Comma-separated card IDs; keeps gachas whose pool (gachaDetails)
+          or pick-ups (gachaPickups) contain any of them
+        in: query
+        name: card_id
+        type: string
       - description: Sort field (id|startAt)
         in: query
         name: sort_by
@@ -7651,6 +7665,11 @@ paths:
           combined with other filters)
         in: query
         name: virtual_live_type
+        type: string
+      - description: Comma-separated game character IDs; keeps virtual lives where
+          any of them performs (virtualLiveCharacters, through gameCharacterUnits)
+        in: query
+        name: character
         type: string
       produces:
       - application/json

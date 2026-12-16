@@ -65,6 +65,8 @@ var entityProjections = map[string][]string{
 		"characterId3", "characterId4", "characterId5", "gameCharacterUnitId", "archivePublishedAt",
 		"description",
 	},
+	// What the virtual lives list filters, sorts, spoiler-checks and returns.
+	"virtuallives": {"id", "name", "virtualLiveType", "assetbundleName", "startAt", "endAt", "virtualLiveGroupId"},
 	// Comics are the tips with an assetbundleName.
 	"tips": {"id", "title", "assetbundleName", "fromUserRank", "toUserRank"},
 	"mysekaishops": {
