@@ -1020,7 +1020,7 @@ type keyIndexGachaCache struct {
 	keyIndexCalls []string
 }
 
-func (cache *keyIndexGachaCache) ListKeysByIndex(_ context.Context, region string, entity string, index string, lookups [][]any) ([][]string, error) {
+func (cache *keyIndexGachaCache) ListKeysByIndex(_ context.Context, region, entity, index string, lookups [][]any) ([][]string, error) {
 	cache.keyIndexCalls = append(cache.keyIndexCalls, entity+":"+index)
 	results := make([][]string, len(lookups))
 	for position, lookup := range lookups {

@@ -27,7 +27,7 @@ type contractStore interface {
 	ListAll(ctx context.Context, region string, entity string) ([]map[string]any, error)
 	ListByPage(ctx context.Context, region string, entity string, page int, pageSize int) ([]map[string]any, int, error)
 	ListByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) ([][]map[string]any, error)
-	ListKeysByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) ([][]string, error)
+	ListKeysByIndex(ctx context.Context, region, entity, index string, lookups [][]any) ([][]string, error)
 	LoadProjection(ctx context.Context, region string, entity string) (*masterdata.Projection, error)
 	HasEntityRecords(ctx context.Context, region string, entity string) (bool, error)
 	EnsureDerivedEntityData(ctx context.Context, region string) ([]string, error)

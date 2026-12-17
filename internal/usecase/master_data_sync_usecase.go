@@ -66,7 +66,7 @@ type MasterDataCacheIndexReader interface {
 // MasterDataCacheIndexKeyReader reads the storage keys a relation index posts
 // for each lookup, without reading the records.
 type MasterDataCacheIndexKeyReader interface {
-	ListKeysByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) ([][]string, error)
+	ListKeysByIndex(ctx context.Context, region, entity, index string, lookups [][]any) ([][]string, error)
 }
 
 // MasterDataCacheProjectionReader reads the list projections built at sync
@@ -2266,7 +2266,7 @@ func (usecase *MasterDataSyncUsecase) ListByIndex(ctx context.Context, region st
 // whose indexed fields equal the lookup's values, in stored order, without
 // reading the records. Keys match the keys of entity's list projection. A
 // cache without key reads is scanned, which only test doubles rely on.
-func (usecase *MasterDataSyncUsecase) ListKeysByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) ([][]string, error) {
+func (usecase *MasterDataSyncUsecase) ListKeysByIndex(ctx context.Context, region, entity, index string, lookups [][]any) ([][]string, error) {
 	ctx, span := tracing.StartSpan(ctx, "master_data.list_keys_by_index", attribute.String("region", strings.ToLower(strings.TrimSpace(region))), attribute.String("entity", strings.ToLower(strings.TrimSpace(entity))), attribute.String("index", index), attribute.Int("request.count", len(lookups)))
 	var err error
 	defer func() {

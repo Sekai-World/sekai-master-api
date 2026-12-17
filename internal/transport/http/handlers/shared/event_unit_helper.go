@@ -8,7 +8,7 @@ import (
 // IndexRecordReader reads records through the relation indexes, like
 // usecase.MasterDataSyncUsecase.ListByIndex.
 type IndexRecordReader interface {
-	ListByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) ([][]map[string]any, error)
+	ListByIndex(ctx context.Context, region, entity, index string, lookups [][]any) ([][]map[string]any, error)
 }
 
 // LoadEventStoryUnits returns, per event ID, the primary unit of the event's

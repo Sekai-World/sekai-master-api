@@ -72,7 +72,7 @@ func (cache *FailingReadCache) ListByIndex(ctx context.Context, region string, e
 	return cache.inner().ListByIndex(ctx, region, entity, index, lookups)
 }
 
-func (cache *FailingReadCache) ListKeysByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) ([][]string, error) {
+func (cache *FailingReadCache) ListKeysByIndex(ctx context.Context, region, entity, index string, lookups [][]any) ([][]string, error) {
 	if cache.failsList(entity) {
 		return nil, ErrReadFailed
 	}

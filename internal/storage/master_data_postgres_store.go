@@ -1006,7 +1006,7 @@ func (store *PostgresMasterDataStore) scanByIndex(ctx context.Context, region, e
 // whose index fields equal the lookup's values, in stored order, without
 // reading the records. Until the index is built for the stored records, the
 // entity is scanned instead.
-func (store *PostgresMasterDataStore) ListKeysByIndex(ctx context.Context, region string, entity string, index string, lookups [][]any) (_ [][]string, err error) {
+func (store *PostgresMasterDataStore) ListKeysByIndex(ctx context.Context, region, entity, index string, lookups [][]any) (_ [][]string, err error) {
 	ctx, span := tracing.StartSpan(ctx, "postgres.master_data.list_keys_by_index", attribute.String("region", normalizeKey(region)), attribute.String("entity", normalizeKey(entity)))
 	defer func() { tracing.EndSpan(span, err) }()
 

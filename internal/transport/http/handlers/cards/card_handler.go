@@ -1481,7 +1481,7 @@ func cardEventIDs(records []map[string]any) []string {
 	return eventIDs
 }
 
-func (handler *CardHandler) buildCardEventItem(ctx context.Context, region string, card map[string]any, record map[string]any, bonusData cardEventBonusData, storyUnits map[string]string) (map[string]any, error) {
+func (handler *CardHandler) buildCardEventItem(ctx context.Context, region string, card, record map[string]any, bonusData cardEventBonusData, storyUnits map[string]string) (map[string]any, error) {
 	item, err := shared.BuildRecordWithReleaseConditionResult(ctx, handler.masterDataSync, region, record)
 	if err != nil {
 		return nil, err

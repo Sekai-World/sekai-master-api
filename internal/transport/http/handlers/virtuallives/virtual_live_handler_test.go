@@ -1814,7 +1814,7 @@ type projectionVirtualLiveCache struct {
 	*fakeVirtualLiveHandlerCache
 }
 
-func (cache *projectionVirtualLiveCache) LoadProjection(_ context.Context, _ string, entity string) (*masterdata.Projection, error) {
+func (cache *projectionVirtualLiveCache) LoadProjection(_ context.Context, _, entity string) (*masterdata.Projection, error) {
 	records := cache.listByEntity[entity]
 	keys := make([]string, len(records))
 	for position, record := range records {
@@ -1823,7 +1823,7 @@ func (cache *projectionVirtualLiveCache) LoadProjection(_ context.Context, _ str
 	return masterdata.BuildProjection(entity, keys, records), nil
 }
 
-func (cache *projectionVirtualLiveCache) ListKeysByIndex(_ context.Context, _ string, entity string, index string, lookups [][]any) ([][]string, error) {
+func (cache *projectionVirtualLiveCache) ListKeysByIndex(_ context.Context, _, entity, index string, lookups [][]any) ([][]string, error) {
 	results := make([][]string, len(lookups))
 	for position, lookup := range lookups {
 		key, _ := masterdata.IndexLookupKey(lookup...)
