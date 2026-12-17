@@ -65,6 +65,8 @@ func TestCardEndpointsFailWhenEnrichmentReadFails(t *testing.T) {
 		{path: "/api/v1/cards/jp/1001/detail", failEntity: "eventdeckbonuses"},
 		{path: "/api/v1/cards/jp/1001/detail", failEntity: "gamecharacterunits"},
 		{path: "/api/v1/cards/jp/1001/detail", failEntity: "gachas"},
+		{path: "/api/v1/cards/jp/1001/events", failEntity: "eventstories"},
+		{path: "/api/v1/cards/jp/1001/detail", failEntity: "eventstories"},
 	} {
 		t.Run(test.path+" "+test.failEntity, func(t *testing.T) {
 			router := newCardReadErrorRouter(&testutil.FailingReadCache{MasterDataCache: cardReadErrorFixture(), FailEntity: test.failEntity})

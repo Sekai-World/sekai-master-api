@@ -1062,6 +1062,7 @@ func TestGachaListFiltersByCardInPoolOrPickups(t *testing.T) {
 		{query: "card_id=10&sort_by=startAt", want: []any{2.0, 1.0}},
 		{query: "card_id=10&page=2&page_size=1", want: []any{2.0}},
 		{query: "card_id=99", want: []any{}},
+		{query: "card_id=10,,10", want: []any{1.0, 2.0}},
 	} {
 		resp := serveGachaRequest(router, "/api/v1/gachas/jp/list?"+testCase.query)
 		assertGachaStatus(t, resp, http.StatusOK)
@@ -1082,4 +1083,19 @@ func TestGachaListFiltersByCardInPoolOrPickups(t *testing.T) {
 	}
 
 	assertGachaStatus(t, serveGachaRequest(router, "/api/v1/gachas/jp/list?card_id=abc"), http.StatusBadRequest)
+}
+
+// A failed gachas read answers 500, with or without the card filter.
+func TestGachaListByCardFailsWhenGachaReadFails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	fake := &keyIndexGachaCache{projectionGachaCache: &projectionGachaCache{fakeGachaHandlerCache: newGachaListTestCache([]map[string]any{
+		{"id": 1, "name": "pool", "gachaDetails": []any{map[string]any{"cardId": 10}}},
+	})}}
+	cache := &testutil.FailingReadCache{MasterDataCache: fake, FailList: "gachas"}
+	statusStore := &fakeGachaHandlerStatusStore{statuses: []masterdata.SyncStatus{{Region: "jp", Status: "success"}}}
+	router := newGachaTestRouter(NewGachaHandler(usecase.NewMasterDataSyncUsecase(nil, nil, cache, statusStore, nil, 1)))
+
+	assertGachaStatus(t, serveGachaRequest(router, "/api/v1/gachas/jp/list?card_id=10"), http.StatusInternalServerError)
+	assertGachaStatus(t, serveGachaRequest(router, "/api/v1/gachas/jp/list"), http.StatusInternalServerError)
 }

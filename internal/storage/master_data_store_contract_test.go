@@ -257,6 +257,14 @@ func TestStoreContractReads(t *testing.T) {
 		if _, err := store.ListKeysByIndex(ctx, "jp", "cards", "characterId", [][]any{{1}}); !errors.Is(err, ErrUnknownIndex) {
 			t.Fatalf("unknown key index error = %v", err)
 		}
+		if invalidOnly, err := store.ListKeysByIndex(ctx, "jp", "gachas", "gachaDetails.cardId", [][]any{{nil}}); err != nil || !reflect.DeepEqual(invalidOnly, [][]string{nil}) {
+			t.Fatalf("ListKeysByIndex invalid lookups = %#v %v", invalidOnly, err)
+		}
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := store.ListKeysByIndex(canceled, "jp", "gachas", "gachaDetails.cardId", [][]any{{1}}); err == nil {
+			t.Fatal("expected ListKeysByIndex to fail on a canceled context")
+		}
 
 		projection, err := store.LoadProjection(ctx, "jp", "cards")
 		if err != nil || strings.Join(projection.Keys, ",") != "3,1,2,1010201,2,"+masterdata.AutoRecordKey([]byte(`{"prefix":"no id","characterId":4}`))+",4" {

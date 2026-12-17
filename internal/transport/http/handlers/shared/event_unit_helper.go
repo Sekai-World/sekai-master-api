@@ -21,11 +21,7 @@ func LoadEventStoryUnits(ctx context.Context, reader IndexRecordReader, region s
 		return result, nil
 	}
 
-	eventLookups := make([][]any, 0, len(eventIDs))
-	for _, eventID := range eventIDs {
-		eventLookups = append(eventLookups, []any{eventID})
-	}
-	stories, err := reader.ListByIndex(ctx, region, "eventstories", "eventId", eventLookups)
+	stories, err := reader.ListByIndex(ctx, region, "eventstories", "eventId", SingleValueLookups(eventIDs))
 	if err != nil {
 		return nil, err
 	}

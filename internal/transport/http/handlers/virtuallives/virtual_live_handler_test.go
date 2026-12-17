@@ -1788,6 +1788,7 @@ func TestVirtualLiveListFilterByCharacterMatchesAnyUnitVersion(t *testing.T) {
 		{query: "character=21&name=solo", want: []any{501.0}},
 		{query: "character=21&sort_by=startAt&sort_order=desc", want: []any{502.0, 501.0}},
 		{query: "character=99", want: []any{}},
+		{query: "character=21,,21", want: []any{501.0, 502.0}},
 	} {
 		if got := ids(testCase.query); !reflect.DeepEqual(got, testCase.want) {
 			t.Fatalf("%s: got ids %v, want %v", testCase.query, got, testCase.want)

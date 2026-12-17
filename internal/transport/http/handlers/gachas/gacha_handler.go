@@ -296,64 +296,47 @@ func (handler *GachaHandler) List(c *gin.Context) {
 // the fields spoiler filtering, the ongoing filter, and sorting read, so the
 // list never decodes gachas' detail lists.
 func (handler *GachaHandler) loadGachaListItems(ctx context.Context, region string, cardIDs []string) ([]map[string]any, error) {
+	var holding map[string]struct{}
+	if len(cardIDs) > 0 {
+		var err error
+		if holding, err = handler.gachasHoldingCards(ctx, region, cardIDs); err != nil {
+			return nil, err
+		}
+	}
 	projection, err := handler.masterDataSync.LoadProjection(ctx, region, "gachas")
 	if err != nil {
 		return nil, err
 	}
-	if len(cardIDs) == 0 {
+	if holding == nil {
 		return projection.Rows(), nil
 	}
+	return shared.ProjectionRowsWithKeys(projection, holding), nil
+}
 
-	lookups := make([][]any, 0, len(cardIDs))
-	for _, cardID := range cardIDs {
-		lookups = append(lookups, []any{cardID})
-	}
+// gachasHoldingCards returns the storage keys of the gachas whose pool or
+// pickups hold any of the cards.
+func (handler *GachaHandler) gachasHoldingCards(ctx context.Context, region string, cardIDs []string) (map[string]struct{}, error) {
+	lookups := shared.SingleValueLookups(cardIDs)
 	holding := make(map[string]struct{})
 	for _, index := range []string{"gachaDetails.cardId", "gachaPickups.cardId"} {
 		keyLists, err := handler.masterDataSync.ListKeysByIndex(ctx, region, "gachas", index, lookups)
 		if err != nil {
 			return nil, err
 		}
-		for _, keys := range keyLists {
-			for _, key := range keys {
-				holding[key] = struct{}{}
-			}
+		for key := range shared.KeySet(keyLists) {
+			holding[key] = struct{}{}
 		}
 	}
-
-	records := make([]map[string]any, 0, len(holding))
-	for row, key := range projection.Keys {
-		if _, ok := holding[key]; ok {
-			records = append(records, projection.Row(row))
-		}
-	}
-	return records, nil
+	return holding, nil
 }
 
 // parseCardIDsOption reads the card_id filter: distinct numeric card IDs.
 func parseCardIDsOption(c *gin.Context) ([]string, bool) {
-	rawCardIDs := strings.TrimSpace(c.Query("card_id"))
-	if rawCardIDs == "" {
-		return nil, true
+	cardIDs, ok := shared.ParseNumericIDList(c.Query("card_id"))
+	if !ok {
+		response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "card_id must be comma-separated numeric card ids")
 	}
-	cardIDs := make([]string, 0)
-	seen := map[string]struct{}{}
-	for _, part := range strings.Split(rawCardIDs, ",") {
-		trimmed := strings.TrimSpace(part)
-		if trimmed == "" {
-			continue
-		}
-		if _, err := strconv.ParseInt(trimmed, 10, 64); err != nil {
-			response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "card_id must be comma-separated numeric card ids")
-			return nil, false
-		}
-		if _, duplicate := seen[trimmed]; duplicate {
-			continue
-		}
-		seen[trimmed] = struct{}{}
-		cardIDs = append(cardIDs, trimmed)
-	}
-	return cardIDs, true
+	return cardIDs, ok
 }
 
 func (handler *GachaHandler) buildGachaList(ctx context.Context, region string, records []map[string]any) []map[string]any {

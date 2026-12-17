@@ -408,11 +408,7 @@ func (handler *EventHandler) listAllEvents(c *gin.Context, region string, page i
 // filterEventsByDeckBonusAttr keeps the events with a deck bonus for any of
 // attrs, read through the eventdeckbonuses cardAttr index.
 func (handler *EventHandler) filterEventsByDeckBonusAttr(ctx context.Context, region string, records []map[string]any, attrs []string) ([]map[string]any, error) {
-	lookups := make([][]any, 0, len(attrs))
-	for _, attr := range attrs {
-		lookups = append(lookups, []any{attr})
-	}
-	bonuses, err := handler.masterDataSync.ListByIndex(ctx, region, "eventdeckbonuses", "cardAttr", lookups)
+	bonuses, err := handler.masterDataSync.ListByIndex(ctx, region, "eventdeckbonuses", "cardAttr", shared.SingleValueLookups(attrs))
 	if err != nil {
 		return nil, err
 	}

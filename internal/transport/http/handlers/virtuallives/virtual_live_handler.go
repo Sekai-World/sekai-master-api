@@ -305,48 +305,43 @@ type virtualLiveListFilters struct {
 // gameCharacterId and virtualLiveCharacters indexes. Virtual lives carry their
 // schedules, setlists and rewards, which the list never decodes.
 func (handler *VirtualLiveHandler) loadVirtualLiveListRecords(ctx context.Context, region string, characterIDs []string) ([]map[string]any, error) {
+	var performed map[string]struct{}
+	if len(characterIDs) > 0 {
+		var err error
+		if performed, err = handler.virtualLivesPerformedBy(ctx, region, characterIDs); err != nil {
+			return nil, err
+		}
+	}
 	projection, err := handler.masterDataSync.LoadProjection(ctx, region, "virtuallives")
 	if err != nil {
 		return nil, err
 	}
-	if len(characterIDs) == 0 {
+	if performed == nil {
 		return projection.Rows(), nil
 	}
+	return shared.ProjectionRowsWithKeys(projection, performed), nil
+}
 
-	characterLookups := make([][]any, 0, len(characterIDs))
-	for _, characterID := range characterIDs {
-		characterLookups = append(characterLookups, []any{characterID})
-	}
-	units, err := handler.masterDataSync.ListByIndex(ctx, region, "gamecharacterunits", "gameCharacterId", characterLookups)
+// virtualLivesPerformedBy returns the storage keys of the virtual lives a
+// unit version of any of the characters performs in.
+func (handler *VirtualLiveHandler) virtualLivesPerformedBy(ctx context.Context, region string, characterIDs []string) (map[string]struct{}, error) {
+	units, err := handler.masterDataSync.ListByIndex(ctx, region, "gamecharacterunits", "gameCharacterId", shared.SingleValueLookups(characterIDs))
 	if err != nil {
 		return nil, err
 	}
-	unitLookups := make([][]any, 0)
+	unitIDs := make([]string, 0)
 	for _, characterUnits := range units {
 		for _, unit := range characterUnits {
 			if unitID := shared.NormalizeAnyID(unit["id"]); unitID != "" {
-				unitLookups = append(unitLookups, []any{unitID})
+				unitIDs = append(unitIDs, unitID)
 			}
 		}
 	}
-	keyLists, err := handler.masterDataSync.ListKeysByIndex(ctx, region, "virtuallives", "virtualLiveCharacters.gameCharacterUnitId", unitLookups)
+	keyLists, err := handler.masterDataSync.ListKeysByIndex(ctx, region, "virtuallives", "virtualLiveCharacters.gameCharacterUnitId", shared.SingleValueLookups(unitIDs))
 	if err != nil {
 		return nil, err
 	}
-	performed := make(map[string]struct{})
-	for _, keys := range keyLists {
-		for _, key := range keys {
-			performed[key] = struct{}{}
-		}
-	}
-
-	records := make([]map[string]any, 0, len(performed))
-	for row, key := range projection.Keys {
-		if _, ok := performed[key]; ok {
-			records = append(records, projection.Row(row))
-		}
-	}
-	return records, nil
+	return shared.KeySet(keyLists), nil
 }
 
 // normalizeIDValue parses a record id field into a normalized int64.
@@ -394,38 +389,17 @@ func parseVirtualLiveListFilters(c *gin.Context) (virtualLiveListFilters, bool) 
 		filters.HasID = true
 	}
 
-	if rawCharacters := strings.TrimSpace(c.Query("character")); rawCharacters != "" {
-		seen := map[string]struct{}{}
-		for _, part := range strings.Split(rawCharacters, ",") {
-			trimmed := strings.TrimSpace(part)
-			if trimmed == "" {
-				continue
-			}
-			if _, err := strconv.ParseInt(trimmed, 10, 64); err != nil {
-				response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "character must be comma-separated numeric game character ids")
-				return filters, false
-			}
-			if _, ok := seen[trimmed]; ok {
-				continue
-			}
-			seen[trimmed] = struct{}{}
-			filters.CharacterIDs = append(filters.CharacterIDs, trimmed)
-		}
+	characterIDs, ok := shared.ParseNumericIDList(c.Query("character"))
+	if !ok {
+		response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "character must be comma-separated numeric game character ids")
+		return filters, false
+	}
+	if len(characterIDs) > 0 {
+		filters.CharacterIDs = characterIDs
 	}
 
-	if rawTypes := strings.TrimSpace(c.Query("virtual_live_type")); rawTypes != "" {
-		seen := map[string]struct{}{}
-		for _, part := range strings.Split(rawTypes, ",") {
-			trimmed := strings.TrimSpace(part)
-			if trimmed == "" {
-				continue
-			}
-			if _, ok := seen[trimmed]; ok {
-				continue
-			}
-			seen[trimmed] = struct{}{}
-			filters.VirtualLiveTypes = append(filters.VirtualLiveTypes, trimmed)
-		}
+	if types := shared.SplitDistinctCSV(c.Query("virtual_live_type")); len(types) > 0 {
+		filters.VirtualLiveTypes = types
 	}
 
 	return filters, true
