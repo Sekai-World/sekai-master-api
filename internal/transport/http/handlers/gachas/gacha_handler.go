@@ -185,6 +185,7 @@ func (handler *GachaHandler) AvailableRegionsByID(c *gin.Context) {
 // @Param page_size query int false "Page size"
 // @Param spoiler query bool false "Include spoiler content"
 // @Param ongoing query bool false "Only include gachas active now (startAt <= now <= endAt)"
+// @Param card_id query string false "Comma-separated card IDs; keeps gachas whose pool (gachaDetails) or pick-ups (gachaPickups) contain any of them"
 // @Param sort_by query string false "Sort field (id|startAt)"
 // @Param sort_order query string false "Sort order (asc|desc)"
 // @Success 200 {object} shared.GachaListResponse
@@ -233,8 +234,13 @@ func (handler *GachaHandler) List(c *gin.Context) {
 		return
 	}
 
-	if !includeSpoilers || sortOptions.Enabled || ongoing {
-		records, err := handler.loadGachaListItems(c.Request.Context(), region)
+	cardIDs, ok := parseCardIDsOption(c)
+	if !ok {
+		return
+	}
+
+	if !includeSpoilers || sortOptions.Enabled || ongoing || len(cardIDs) > 0 {
+		records, err := handler.loadGachaListItems(c.Request.Context(), region, cardIDs)
 		if err != nil {
 			response.Error(c, http.StatusInternalServerError, "GACHA_QUERY_ERROR", "failed to list gachas")
 			return
@@ -285,14 +291,52 @@ func (handler *GachaHandler) List(c *gin.Context) {
 }
 
 // loadGachaListItems returns every gacha's list fields from the gachas list
-// projection. They include the fields spoiler filtering, the ongoing filter,
-// and sorting read, so the list never decodes gachas' detail lists.
-func (handler *GachaHandler) loadGachaListItems(ctx context.Context, region string) ([]map[string]any, error) {
+// projection, or, when cardIDs is set, those of the gachas whose pool or
+// pick-ups hold any of the cards, read through the card indexes. They include
+// the fields spoiler filtering, the ongoing filter, and sorting read, so the
+// list never decodes gachas' detail lists.
+func (handler *GachaHandler) loadGachaListItems(ctx context.Context, region string, cardIDs []string) ([]map[string]any, error) {
+	var holding map[string]struct{}
+	if len(cardIDs) > 0 {
+		var err error
+		if holding, err = handler.gachasHoldingCards(ctx, region, cardIDs); err != nil {
+			return nil, err
+		}
+	}
 	projection, err := handler.masterDataSync.LoadProjection(ctx, region, "gachas")
 	if err != nil {
 		return nil, err
 	}
-	return projection.Rows(), nil
+	if holding == nil {
+		return projection.Rows(), nil
+	}
+	return shared.ProjectionRowsWithKeys(projection, holding), nil
+}
+
+// gachasHoldingCards returns the storage keys of the gachas whose pool or
+// pickups hold any of the cards.
+func (handler *GachaHandler) gachasHoldingCards(ctx context.Context, region string, cardIDs []string) (map[string]struct{}, error) {
+	lookups := shared.SingleValueLookups(cardIDs)
+	holding := make(map[string]struct{})
+	for _, index := range []string{"gachaDetails.cardId", "gachaPickups.cardId"} {
+		keyLists, err := handler.masterDataSync.ListKeysByIndex(ctx, region, "gachas", index, lookups)
+		if err != nil {
+			return nil, err
+		}
+		for key := range shared.KeySet(keyLists) {
+			holding[key] = struct{}{}
+		}
+	}
+	return holding, nil
+}
+
+// parseCardIDsOption reads the card_id filter: distinct numeric card IDs.
+func parseCardIDsOption(c *gin.Context) ([]string, bool) {
+	cardIDs, ok := shared.ParseNumericIDList(c.Query("card_id"))
+	if !ok {
+		response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "card_id must be comma-separated numeric card ids")
+	}
+	return cardIDs, ok
 }
 
 func (handler *GachaHandler) buildGachaList(ctx context.Context, region string, records []map[string]any) []map[string]any {

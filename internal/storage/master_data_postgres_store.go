@@ -1002,6 +1002,126 @@ func (store *PostgresMasterDataStore) scanByIndex(ctx context.Context, region, e
 	return results, nil
 }
 
+// ListKeysByIndex returns, for each lookup, the storage keys of the records
+// whose index fields equal the lookup's values, in stored order, without
+// reading the records. Until the index is built for the stored records, the
+// entity is scanned instead.
+func (store *PostgresMasterDataStore) ListKeysByIndex(ctx context.Context, region, entity, index string, lookups [][]any) (_ [][]string, err error) {
+	ctx, span := tracing.StartSpan(ctx, "postgres.master_data.list_keys_by_index", attribute.String("region", normalizeKey(region)), attribute.String("entity", normalizeKey(entity)))
+	defer func() { tracing.EndSpan(span, err) }()
+
+	regionName := normalizeKey(region)
+	entityName := normalizeKey(entity)
+	if !masterdata.HasIndex(entityName, index) {
+		return nil, fmt.Errorf("%w: %s on %s", ErrUnknownIndex, index, entityName)
+	}
+
+	results, keys, positions := indexKeyLookups(lookups)
+	if len(keys) == 0 {
+		return results, nil
+	}
+	postings, err := store.readIndexPostings(ctx, regionName, entityName, index, keys)
+	if err != nil {
+		return nil, err
+	}
+	if postings.recordCount == 0 {
+		return results, nil
+	}
+	if postings.indexVersion != masterdata.IndexVersion(entityName) {
+		warnMasterDataScan(ctx, "master data index not built; scanning entity", regionName, entityName, index)
+		return store.scanKeysByIndex(ctx, regionName, entityName, index, keys, positions, results)
+	}
+	for position, key := range keys {
+		if recordKeys := postings.recordKeys[key]; recordKeys != nil {
+			results[positions[position]] = recordKeys
+		}
+	}
+	return results, nil
+}
+
+// indexKeyLookups returns the results ListKeysByIndex starts from, nil for a
+// lookup that cannot be an index key and empty otherwise, with the index keys
+// of the usable lookups and their positions.
+func indexKeyLookups(lookups [][]any) (results [][]string, keys []string, positions []int) {
+	results = make([][]string, len(lookups))
+	keys = make([]string, 0, len(lookups))
+	positions = make([]int, 0, len(lookups))
+	for position, lookup := range lookups {
+		if key, ok := masterdata.IndexLookupKey(lookup...); ok {
+			results[position] = make([]string, 0)
+			keys = append(keys, key)
+			positions = append(positions, position)
+		}
+	}
+	return results, keys, positions
+}
+
+// indexPostings is an entity's index version and record count, zero when the
+// region has no such entity, with the record keys posted under the read keys.
+type indexPostings struct {
+	indexVersion string
+	recordCount  int
+	recordKeys   map[string][]string
+}
+
+// readIndexPostings reads, in one statement, the entity's index version and
+// record count and the postings of keys.
+func (store *PostgresMasterDataStore) readIndexPostings(ctx context.Context, region, entity, index string, keys []string) (indexPostings, error) {
+	result := indexPostings{recordKeys: make(map[string][]string)}
+	rows, err := store.pool.Query(ctx, `
+SELECT e.index_version, e.record_count, p.index_key, p.record_keys
+FROM master_entities e
+LEFT JOIN master_record_index p ON p.region = e.region AND p.entity = e.entity
+	AND p.index_name = $3 AND p.index_key = ANY($4::text[])
+WHERE e.region = $1 AND e.entity = $2`, region, entity, index, keys)
+	if err != nil {
+		return indexPostings{}, fmt.Errorf("read index keys %s region %s entity %s: %w", index, region, entity, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var indexKey *string
+		var recordKeys []string
+		var count int32
+		if err := rows.Scan(&result.indexVersion, &count, &indexKey, &recordKeys); err != nil {
+			return indexPostings{}, fmt.Errorf("scan index keys %s region %s entity %s: %w", index, region, entity, err)
+		}
+		result.recordCount = int(count)
+		if indexKey != nil {
+			result.recordKeys[*indexKey] = recordKeys
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return indexPostings{}, fmt.Errorf("read index keys %s region %s entity %s: %w", index, region, entity, err)
+	}
+	return result, nil
+}
+
+// scanKeysByIndex answers ListKeysByIndex from the entity's records. A key
+// stored at several positions is listed once.
+func (store *PostgresMasterDataStore) scanKeysByIndex(ctx context.Context, region, entity, index string, keys []string, positions []int, results [][]string) ([][]string, error) {
+	recordKeys, records, err := store.loadEntityInOrder(ctx, region, entity)
+	if err != nil {
+		return nil, err
+	}
+	wanted := make(map[string][]int, len(keys))
+	for position, key := range keys {
+		wanted[key] = append(wanted[key], positions[position])
+	}
+	scanned := make(map[string]struct{}, len(records))
+	for row, record := range records {
+		if _, repeated := scanned[recordKeys[row]]; repeated {
+			continue
+		}
+		scanned[recordKeys[row]] = struct{}{}
+		for _, key := range masterdata.IndexKeys(record, index) {
+			for _, position := range wanted[key] {
+				results[position] = append(results[position], recordKeys[row])
+			}
+		}
+	}
+	return results, nil
+}
+
 // LoadProjection returns entity's list projection. A region without the
 // entity gets an empty projection. Until sync has built the projection for
 // the stored records, it is built from them.

@@ -106,6 +106,8 @@ func TestEventEndpointsFailWhenEnrichmentReadFails(t *testing.T) {
 		{path: "/api/v1/events/jp/list", failEntity: "eventstoryunits", wantStatus: http.StatusInternalServerError},
 		{path: "/api/v1/events/jp/list?unit=idol", failEntity: "unitprofiles", wantStatus: http.StatusInternalServerError},
 		{path: "/api/v1/events/jp/list?unit=idol", failEntity: "gamecharacterunits", wantStatus: http.StatusInternalServerError},
+		{path: "/api/v1/events/jp/list?attr=cool", wantStatus: http.StatusOK},
+		{path: "/api/v1/events/jp/list?attr=cool", failList: "eventdeckbonuses", wantStatus: http.StatusInternalServerError},
 	} {
 		t.Run(test.path+" "+test.failEntity+test.failList, func(t *testing.T) {
 			cache := &testutil.FailingReadCache{MasterDataCache: eventReadErrorFixture(), FailEntity: test.failEntity, FailList: test.failList}

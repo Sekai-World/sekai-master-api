@@ -58,15 +58,15 @@ Swagger UI is available only in `development` and `test`:
 - `GET /api/v1/musics/:region/:id/vocals?spoiler=true`
 - `GET /api/v1/musics/:region/:id/detail?spoiler=true`
 - `GET /api/v1/musics/:region/:id`
-- `GET /api/v1/gachas/:region/list?page=1&page_size=20&ongoing=true&sort_by=id|startAt&sort_order=asc|desc`
+- `GET /api/v1/gachas/:region/list?page=1&page_size=20&ongoing=true&card_id=<id,...>&sort_by=id|startAt&sort_order=asc|desc`
 - `GET /api/v1/events/:region/current`
-- `GET /api/v1/events/:region/list?page=1&page_size=20&id=<id>&name=<kw>&unit=<kw>&event_type=<kw>&sort_by=id|startAt&sort_order=asc|desc`
+- `GET /api/v1/events/:region/list?page=1&page_size=20&id=<id>&name=<kw>&unit=<kw>&event_type=<kw>&attr=<attr,...>&sort_by=id|startAt&sort_order=asc|desc`
 - `GET /api/v1/events/:region/:id`
 - `GET /api/v1/events/:region/:id/detail`
 - `GET /api/v1/events/:region/:id/musics`
 - `GET /api/v1/events/:region/:id/rewards`
 - `GET /api/v1/events/:region/:id/honor-bonuses`
-- `GET /api/v1/virtualLives/:region/list?page=1&page_size=20&id=<id>&name=<kw>&virtual_live_type=<kw>&sort_by=id|startAt&sort_order=asc|desc`
+- `GET /api/v1/virtualLives/:region/list?page=1&page_size=20&id=<id>&name=<kw>&virtual_live_type=<kw>&character=<gameCharacterId,...>&sort_by=id|startAt&sort_order=asc|desc`
 - `GET /api/v1/virtualLives/:region/:id`
 - `GET /api/v1/virtualLives/:region/:id/items`
 - `GET /api/v1/virtualLives/:region/:id/schedules`
@@ -170,13 +170,13 @@ not in the response cache allowlist. The cached event detail is keyed by every
 region's revision, like the music list, so its `availableRegions` follow any
 region's completed sync.
 
-Event list filters are optional and matched together. `id` is an exact match; `name`, `unit`, and `event_type` are case-insensitive partial matches. `unit` and `event_type` accept comma-separated multiple values, and `unit` is matched against `eventStoryUnits.unit`.
+Event list filters are optional and matched together. `id` is an exact match; `name`, `unit`, and `event_type` are case-insensitive partial matches. `unit` and `event_type` accept comma-separated multiple values, and `unit` is matched against `eventStoryUnits.unit`. `attr` takes comma-separated card attributes (`cute`, `cool`, `pure`, `happy`, `mysterious`, case-insensitive) and keeps the events whose deck bonus (`eventDeckBonuses.cardAttr`) is one of them, read through the `eventdeckbonuses` `cardAttr` index; World Link events have no attribute bonus and never match.
 
-Virtual Live list filters are optional and matched together. `id` is an exact numeric match; `name` is a case-insensitive (trimmed) substring match; `virtual_live_type` is a comma-separated list of virtual live types combined with OR within the parameter and AND combined with other filters. `sort_by` accepts `id` or `startAt`; `sort_order` accepts `asc` or `desc`. The dedicated detail sub-resources (`/items`, `/schedules`, `/setlists`) and `/regions/:id/availability` are also available for virtual lives. List items of grouped lives carry `virtualLiveGroup` (`id`, `name`, `assetbundleName`, `virtualLiveGroupType`), read from `virtualLiveGroups` once per page; virtual message and solo lives have no banner of their own, and the group's `assetbundleName` names theirs.
+Virtual Live list filters are optional and matched together. `id` is an exact numeric match; `name` is a case-insensitive (trimmed) substring match; `virtual_live_type` is a comma-separated list of virtual live types combined with OR within the parameter and AND combined with other filters. `character` takes comma-separated numeric game character IDs (`400 INVALID_REQUEST` otherwise) and keeps the lives where any unit version of any of them performs: the IDs map to `gameCharacterUnits` through its `gameCharacterId` index, and the unit IDs to lives through the `virtuallives` `virtualLiveCharacters.gameCharacterUnitId` index. `sort_by` accepts `id` or `startAt`; `sort_order` accepts `asc` or `desc`. Filtered, sorted, and spoiler-hidden lists read the `virtuallives` list projection, never the full records. The dedicated detail sub-resources (`/items`, `/schedules`, `/setlists`) and `/regions/:id/availability` are also available for virtual lives. List items of grouped lives carry `virtualLiveGroup` (`id`, `name`, `assetbundleName`, `virtualLiveGroupType`), read from `virtualLiveGroups` once per page; virtual message and solo lives have no banner of their own, and the group's `assetbundleName` names theirs.
 
 Virtual Live details expand reward resource boxes by ID and purpose from the same region, with no cross-region fallback: `virtualLiveRewards` with `virtual_live_reward`, and for solo lives (`virtualLiveType: solo_virtual_live`, JP 7.0.0 and later) `virtualLiveTotalCheerPointRewards` with `virtual_live_total_cheer_point_reward` and `virtualLiveTotalCheerPointSurplusReward` with `virtual_live_total_cheer_point_surplus_reward`. All boxes are read in one composite-key read and the items their details name with one `GetByIDs` per entity. A solo live's `virtualLiveVirtualItemOverrideCost`, the item its cheer items cost instead of virtual coins and crystals, adds `costResourceName` (and `costResourceAssetbundleName` for item types whose icon needs it).
 
-Gacha list requests support the optional `ongoing` boolean. When `ongoing=true`, records are filtered to `startAt <= now <= endAt` before sorting and pagination; omitted or `false` preserves the existing list behavior.
+Gacha list requests support the optional `ongoing` boolean. When `ongoing=true`, records are filtered to `startAt <= now <= endAt` before sorting and pagination; omitted or `false` preserves the existing list behavior. `card_id` takes comma-separated numeric card IDs (`400 INVALID_REQUEST` otherwise) and keeps the gachas whose pool (`gachaDetails`) or pick-ups (`gachaPickups`) hold any of them; it reads the record keys of the `gachaDetails.cardId` and `gachaPickups.cardId` indexes and the gachas list projection, never the gachas themselves. A card detail's `gachas` stays limited to pick-ups, each with `id`, `name`, `assetbundleName`, `startAt`, and `endAt`; its event entries' `event` summaries also carry `virtualLiveId` and `unit` (the event story's main unit, else the event's own `unit`, as the event list reports it).
 
 Event honor bonuses are returned as a typed `items` envelope filtered to the requested event and sorted by ascending `id`. Each item exposes only `id`, `eventId`, `honorId`, `leaderGameCharacterId`, and `bonusRate`, with same-region lightweight `honor`, `honor.group`, and `leaderGameCharacterUnit` associations when present. This endpoint accepts no query parameters.
 

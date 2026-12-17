@@ -51,7 +51,7 @@ type costume3DOutfit struct {
 // @Param page query int false "Page number" minimum(1)
 // @Param page_size query int false "Page size" minimum(1) maximum(100)
 // @Param name query string false "Case-insensitive substring of the outfit name"
-// @Param character_id query string false "Comma-separated character IDs; the outfit must have at least one of them"
+// @Param character_id query string false "Comma-separated character IDs; the outfit must have a costume of at least one of them. Most shop and gacha outfits have a version for each of the 20 unit characters, so one unit character matches about 60% of outfits."
 // @Param rarity query string false "Comma-separated rarities"
 // @Param spoiler query bool false "Include costumes that are not published yet"
 // @Param sort_by query string false "Sort field (id|name|publishedAt)"

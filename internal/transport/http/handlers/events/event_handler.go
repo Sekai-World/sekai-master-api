@@ -270,6 +270,7 @@ func (handler *EventHandler) BreakTimesByID(c *gin.Context) {
 // @Param name query string false "Event name"
 // @Param unit query string false "Event unit filter (comma-separated values)"
 // @Param event_type query string false "Event type filter (comma-separated values)"
+// @Param attr query string false "Comma-separated card attributes (cute|cool|pure|happy|mysterious); keeps events whose deck bonus (eventDeckBonuses.cardAttr) is one of them. World Link events have no attribute bonus and never match."
 // @Param spoiler query bool false "Include spoiler content"
 // @Param sort_by query string false "Sort field (id|startAt)"
 // @Param sort_order query string false "Sort order (asc|desc)"
@@ -366,6 +367,12 @@ func (handler *EventHandler) listAllEvents(c *gin.Context, region string, page i
 		response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
 		return
 	}
+	if len(filterOptions.Attrs) > 0 {
+		if records, err = handler.filterEventsByDeckBonusAttr(ctx, region, records, filterOptions.Attrs); err != nil {
+			response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
+			return
+		}
+	}
 	// The unit filter needs every event's story; otherwise only the page's.
 	var unitLookup eventUnitLookup
 	var pageLookup *eventUnitLookup
@@ -396,6 +403,31 @@ func (handler *EventHandler) listAllEvents(c *gin.Context, region string, page i
 		"items":      items,
 		"pagination": pagination,
 	})
+}
+
+// filterEventsByDeckBonusAttr keeps the events with a deck bonus for any of
+// attrs, read through the eventdeckbonuses cardAttr index.
+func (handler *EventHandler) filterEventsByDeckBonusAttr(ctx context.Context, region string, records []map[string]any, attrs []string) ([]map[string]any, error) {
+	bonuses, err := handler.masterDataSync.ListByIndex(ctx, region, "eventdeckbonuses", "cardAttr", shared.SingleValueLookups(attrs))
+	if err != nil {
+		return nil, err
+	}
+	eventIDs := make(map[string]struct{})
+	for _, attrBonuses := range bonuses {
+		for _, bonus := range attrBonuses {
+			if eventID := shared.NormalizeAnyID(bonus["eventId"]); eventID != "" {
+				eventIDs[eventID] = struct{}{}
+			}
+		}
+	}
+
+	filtered := make([]map[string]any, 0, len(eventIDs))
+	for _, record := range records {
+		if _, ok := eventIDs[shared.NormalizeAnyID(record["id"])]; ok {
+			filtered = append(filtered, record)
+		}
+	}
+	return filtered, nil
 }
 
 // buildEventPage builds the list items of records, reading their units
@@ -1586,7 +1618,7 @@ func (lookup eventUnitLookup) primaryEventStoryUnit(eventStory map[string]any) s
 	if storyID == "" {
 		return ""
 	}
-	return pickPrimaryEventStoryUnit(lookup.unitsByStoryID[storyID])
+	return shared.PrimaryEventStoryUnit(lookup.unitsByStoryID[storyID])
 }
 
 func (handler *EventHandler) resolveEventUnit(record map[string]any, eventStory map[string]any, lookup eventUnitLookup) map[string]any {
@@ -1608,29 +1640,7 @@ func (handler *EventHandler) resolveEventUnit(record map[string]any, eventStory 
 }
 
 func (handler *EventHandler) resolveEventUnitCode(record map[string]any, eventStory map[string]any, lookup eventUnitLookup) string {
-	if unit := lookup.primaryEventStoryUnit(eventStory); unit != "" {
-		return unit
-	}
-
-	return shared.NormalizeComparableText(record["unit"])
-}
-
-func pickPrimaryEventStoryUnit(records []map[string]any) string {
-	var fallback string
-	for _, record := range records {
-		unit := shared.NormalizeComparableText(record["unit"])
-		if unit == "" {
-			continue
-		}
-		if fallback == "" {
-			fallback = unit
-		}
-		if shared.NormalizeComparableText(record["eventStoryUnitRelation"]) == "main" {
-			return unit
-		}
-	}
-
-	return fallback
+	return shared.EventUnitCode(record, lookup.primaryEventStoryUnit(eventStory))
 }
 
 // resolveBannerGameCharacter returns the story's banner character unit with
@@ -1690,6 +1700,7 @@ type eventFilterOptions struct {
 	Enabled bool
 	Fields  map[string][]string
 	Units   []string
+	Attrs   []string
 }
 
 func parseEventFilterOptions(c *gin.Context) eventFilterOptions {
@@ -1701,11 +1712,13 @@ func parseEventFilterOptions(c *gin.Context) eventFilterOptions {
 	}
 
 	units := parseQueryValues(c, "unit")
+	attrs := normalizeQueryValues(parseQueryValues(c, "attr"))
 
 	return eventFilterOptions{
-		Enabled: len(fields) > 0 || len(units) > 0,
+		Enabled: len(fields) > 0 || len(units) > 0 || len(attrs) > 0,
 		Fields:  fields,
 		Units:   units,
+		Attrs:   attrs,
 	}
 }
 

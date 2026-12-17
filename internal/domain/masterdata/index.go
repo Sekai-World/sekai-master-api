@@ -27,13 +27,14 @@ var entityIndexes = map[string][]string{
 	"costume3dgroups":                   {"groupId"},
 	"eventcardbonuslimits":              {"eventId"},
 	"eventcards":                        {"cardId", "eventId"},
-	"eventdeckbonuses":                  {"eventId"},
+	"eventdeckbonuses":                  {"eventId", "cardAttr"},
 	"eventhonorbonuses":                 {"eventId"},
 	"eventmusics":                       {"eventId"},
 	"eventmysekaifixturegamecharacterperformancebonuslimits": {"eventId"},
 	"eventstories":                           {"eventId"},
 	"eventstoryunits":                        {"eventStoryId"},
-	"gachas":                                 {"gachaPickups.cardId"},
+	"gachas":                                 {"gachaPickups.cardId", "gachaDetails.cardId"},
+	"gamecharacterunits":                     {"gameCharacterId"},
 	"musiccategories":                        {"musicId"},
 	"musicdifficulties":                      {"musicId"},
 	"musicoriginals":                         {"musicId"},
@@ -51,6 +52,7 @@ var entityIndexes = map[string][]string{
 	"resourceboxes":                          {"id", "details[resourceType+resourceId]"},
 	"virtuallivepamphlets":                   {"virtualLiveId"},
 	"virtuallivetickets":                     {"virtualLiveId"},
+	"virtuallives":                           {"virtualLiveCharacters.gameCharacterUnitId"},
 }
 
 // EntityIndexes returns the relation indexes defined for entity.

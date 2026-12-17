@@ -55,3 +55,36 @@ func TestVirtualLiveByIDFailsWhenEnrichmentReadFails(t *testing.T) {
 		})
 	}
 }
+
+// A failed read behind the list or its character filter answers 500.
+func TestVirtualLiveListFailsWhenFilterReadFails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, test := range []struct {
+		query    string
+		failList string
+	}{
+		{query: "character=1", failList: "gamecharacterunits"},
+		{query: "character=1", failList: "virtuallives"},
+		{query: "virtual_live_type=normal", failList: "virtuallives"},
+	} {
+		t.Run(test.query+" "+test.failList, func(t *testing.T) {
+			fake := &projectionVirtualLiveCache{fakeVirtualLiveHandlerCache: &fakeVirtualLiveHandlerCache{
+				listByEntity: map[string][]map[string]any{
+					"gamecharacterunits": {{"id": 1, "gameCharacterId": 1}},
+					"virtuallives": {{"id": 501, "name": "A", "virtualLiveType": "normal",
+						"virtualLiveCharacters": []any{map[string]any{"gameCharacterUnitId": 1}}}},
+				},
+			}}
+			statusStore := &fakeVirtualLiveHandlerStatusStore{statuses: []masterdata.SyncStatus{{Region: "jp", Status: "success"}}}
+			cache := &testutil.FailingReadCache{MasterDataCache: fake, FailList: test.failList}
+			router := gin.New()
+			router.GET("/api/v1/virtualLives/:region/list", NewVirtualLiveHandler(usecase.NewMasterDataSyncUsecase(nil, nil, cache, statusStore, nil, 1)).List)
+
+			resp := httptest.NewRecorder()
+			router.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/v1/virtualLives/jp/list?"+test.query, nil))
+			if resp.Code != http.StatusInternalServerError {
+				t.Fatalf("expected 500, got %d: %s", resp.Code, resp.Body.String())
+			}
+		})
+	}
+}

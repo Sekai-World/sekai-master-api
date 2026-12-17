@@ -170,6 +170,7 @@ func (handler *VirtualLiveHandler) AvailableRegionsByID(c *gin.Context) {
 // @Param name query string false "Case-insensitive (trimmed) substring match against the virtual live name"
 // @Param id query int false "Exact virtual live id"
 // @Param virtual_live_type query string false "Comma-separated virtual live types (OR within parameter, AND combined with other filters)"
+// @Param character query string false "Comma-separated game character IDs; keeps virtual lives where any of them performs (virtualLiveCharacters, through gameCharacterUnits)"
 // @Description Returns only id, name, virtualLiveType, assetbundleName, startAt, and endAt for each virtual live.
 // @Success 200 {object} shared.VirtualLiveListResponse
 // @Failure 400 {object} shared.ErrorResponse
@@ -226,7 +227,7 @@ func (handler *VirtualLiveHandler) List(c *gin.Context) {
 		return
 	}
 
-	hasNewFilter := filters.Name != "" || filters.HasID || len(filters.VirtualLiveTypes) > 0
+	hasNewFilter := filters.Name != "" || filters.HasID || len(filters.VirtualLiveTypes) > 0 || len(filters.CharacterIDs) > 0
 	usesIndexPage := !hasNewFilter && includeSpoilers && !sortOptions.Enabled
 
 	if usesIndexPage {
@@ -259,7 +260,7 @@ func (handler *VirtualLiveHandler) List(c *gin.Context) {
 		return
 	}
 
-	records, err := handler.masterDataSync.ListAll(c.Request.Context(), region, "virtuallives")
+	records, err := handler.loadVirtualLiveListRecords(c.Request.Context(), region, filters.CharacterIDs)
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "VIRTUAL_LIVE_QUERY_ERROR", "failed to list virtual lives")
 		return
@@ -295,6 +296,52 @@ type virtualLiveListFilters struct {
 	ID               int64
 	HasID            bool
 	VirtualLiveTypes []string
+	CharacterIDs     []string
+}
+
+// loadVirtualLiveListRecords returns the list fields of every virtual live from
+// the virtuallives list projection, or, when characterIDs is set, of those a
+// unit version of any of the characters performs in, read through the
+// gameCharacterId and virtualLiveCharacters indexes. Virtual lives carry their
+// schedules, setlists and rewards, which the list never decodes.
+func (handler *VirtualLiveHandler) loadVirtualLiveListRecords(ctx context.Context, region string, characterIDs []string) ([]map[string]any, error) {
+	var performed map[string]struct{}
+	if len(characterIDs) > 0 {
+		var err error
+		if performed, err = handler.virtualLivesPerformedBy(ctx, region, characterIDs); err != nil {
+			return nil, err
+		}
+	}
+	projection, err := handler.masterDataSync.LoadProjection(ctx, region, "virtuallives")
+	if err != nil {
+		return nil, err
+	}
+	if performed == nil {
+		return projection.Rows(), nil
+	}
+	return shared.ProjectionRowsWithKeys(projection, performed), nil
+}
+
+// virtualLivesPerformedBy returns the storage keys of the virtual lives a
+// unit version of any of the characters performs in.
+func (handler *VirtualLiveHandler) virtualLivesPerformedBy(ctx context.Context, region string, characterIDs []string) (map[string]struct{}, error) {
+	units, err := handler.masterDataSync.ListByIndex(ctx, region, "gamecharacterunits", "gameCharacterId", shared.SingleValueLookups(characterIDs))
+	if err != nil {
+		return nil, err
+	}
+	unitIDs := make([]string, 0)
+	for _, characterUnits := range units {
+		for _, unit := range characterUnits {
+			if unitID := shared.NormalizeAnyID(unit["id"]); unitID != "" {
+				unitIDs = append(unitIDs, unitID)
+			}
+		}
+	}
+	keyLists, err := handler.masterDataSync.ListKeysByIndex(ctx, region, "virtuallives", "virtualLiveCharacters.gameCharacterUnitId", shared.SingleValueLookups(unitIDs))
+	if err != nil {
+		return nil, err
+	}
+	return shared.KeySet(keyLists), nil
 }
 
 // normalizeIDValue parses a record id field into a normalized int64.
@@ -342,19 +389,17 @@ func parseVirtualLiveListFilters(c *gin.Context) (virtualLiveListFilters, bool) 
 		filters.HasID = true
 	}
 
-	if rawTypes := strings.TrimSpace(c.Query("virtual_live_type")); rawTypes != "" {
-		seen := map[string]struct{}{}
-		for _, part := range strings.Split(rawTypes, ",") {
-			trimmed := strings.TrimSpace(part)
-			if trimmed == "" {
-				continue
-			}
-			if _, ok := seen[trimmed]; ok {
-				continue
-			}
-			seen[trimmed] = struct{}{}
-			filters.VirtualLiveTypes = append(filters.VirtualLiveTypes, trimmed)
-		}
+	characterIDs, ok := shared.ParseNumericIDList(c.Query("character"))
+	if !ok {
+		response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "character must be comma-separated numeric game character ids")
+		return filters, false
+	}
+	if len(characterIDs) > 0 {
+		filters.CharacterIDs = characterIDs
+	}
+
+	if types := shared.SplitDistinctCSV(c.Query("virtual_live_type")); len(types) > 0 {
+		filters.VirtualLiveTypes = types
 	}
 
 	return filters, true

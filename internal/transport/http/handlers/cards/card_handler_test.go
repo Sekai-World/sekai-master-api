@@ -2261,3 +2261,93 @@ func assertResponsePaginationTotal(t *testing.T, bodyBytes []byte, expected floa
 		t.Fatalf("expected pagination.total=%v, got %v", expected, pagination["total"])
 	}
 }
+
+func TestCardEventsCarryEventUnitAndVirtualLive(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cache := &fakeCardHandlerCache{
+		byID: map[string]map[string]map[string]map[string]any{
+			"jp": {
+				"cards": {"1001": {"id": 1001, "characterId": 3, "attr": "cool", "supportUnit": "none", "cardRarityType": "rarity_3"}},
+				"events": {
+					"143": {"id": 143, "name": "Story unit", "unit": "none", "virtualLiveId": 501},
+					"202": {"id": 202, "name": "Own unit", "unit": "Street"},
+				},
+			},
+		},
+		listByEntity: map[string][]map[string]any{
+			"eventcards": {
+				{"eventId": 143, "cardId": 1001, "bonusRate": 0},
+				{"eventId": 202, "cardId": 1001, "bonusRate": 0},
+			},
+			"eventstories": {{"id": 7001, "eventId": 143}},
+			"eventstoryunits": {
+				{"id": 8001, "eventStoryId": 7001, "unit": "light_sound", "eventStoryUnitRelation": "sub"},
+				{"id": 8002, "eventStoryId": 7001, "unit": "idol", "eventStoryUnitRelation": "main"},
+			},
+		},
+	}
+
+	router := gin.New()
+	router.GET("/api/v1/cards/:region/:id/events", newReadyCardHandler(cache).EventsByID)
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/v1/cards/jp/1001/events", nil))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+
+	var body struct {
+		Items []struct {
+			Event map[string]any `json:"event"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(body.Items) != 2 {
+		t.Fatalf("expected 2 items, got %s", resp.Body.String())
+	}
+	if event := body.Items[0].Event; event["unit"] != "idol" || event["virtualLiveId"] != float64(501) {
+		t.Fatalf("expected story main unit and virtual live, got %v", event)
+	}
+	if event := body.Items[1].Event; event["unit"] != "street" {
+		t.Fatalf("expected the event's own unit without a story, got %v", event)
+	}
+	if _, ok := body.Items[1].Event["virtualLiveId"]; ok {
+		t.Fatalf("expected no virtualLiveId on an event without one, got %v", body.Items[1].Event)
+	}
+}
+
+func TestCardGachasCarryEndAt(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cache := &fakeCardHandlerCache{
+		byID: map[string]map[string]map[string]map[string]any{
+			"jp": {"cards": {"1001": {"id": 1001}}},
+		},
+		listByEntity: map[string][]map[string]any{
+			"gachas": {{
+				"id": 10, "name": "Gacha", "assetbundleName": "ab", "startAt": 1000, "endAt": 2000, "gachaType": "ceil",
+				"gachaPickups": []any{map[string]any{"cardId": 1001}},
+			}},
+		},
+	}
+
+	router := gin.New()
+	router.GET("/api/v1/cards/:region/:id/gachas", newReadyCardHandler(cache).GachaByID)
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/v1/cards/jp/1001/gachas", nil))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var body struct {
+		Gachas []map[string]any `json:"gachas"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	want := []map[string]any{{"id": 10.0, "name": "Gacha", "assetbundleName": "ab", "startAt": 1000.0, "endAt": 2000.0}}
+	if !reflect.DeepEqual(body.Gachas, want) {
+		t.Fatalf("gachas = %v, want %v", body.Gachas, want)
+	}
+}

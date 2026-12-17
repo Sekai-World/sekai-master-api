@@ -1727,3 +1727,141 @@ func TestVirtualLiveListItemsCarryTheirGroup(t *testing.T) {
 		t.Fatalf("expected the list item's group %v, got %v", want, item["virtualLiveGroup"])
 	}
 }
+
+func TestVirtualLiveListFilterByCharacterMatchesAnyUnitVersion(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cache := &fakeVirtualLiveHandlerCache{
+		listByEntity: map[string][]map[string]any{
+			"gamecharacterunits": {
+				{"id": 21, "gameCharacterId": 21, "unit": "piapro"},
+				{"id": 27, "gameCharacterId": 21, "unit": "light_sound"},
+				{"id": 1, "gameCharacterId": 1, "unit": "light_sound"},
+				{"id": 5, "gameCharacterId": 5, "unit": "idol"},
+			},
+			"virtuallives": {
+				{"id": 501, "name": "Miku solo", "virtualLiveType": "normal", "startAt": 1000,
+					"virtualLiveCharacters": []any{map[string]any{"gameCharacterUnitId": 21}}},
+				{"id": 502, "name": "Leo/need with Miku", "virtualLiveType": "normal", "startAt": 2000,
+					"virtualLiveCharacters": []any{map[string]any{"gameCharacterUnitId": 1}, map[string]any{"gameCharacterUnitId": 27}}},
+				{"id": 503, "name": "MMJ", "virtualLiveType": "normal", "startAt": 3000,
+					"virtualLiveCharacters": []any{map[string]any{"gameCharacterUnitId": 5}}},
+			},
+		},
+	}
+	router := gin.New()
+	router.GET("/api/v1/virtualLives/:region/list", newReadyVirtualLiveHandler(cache).List)
+
+	ids := func(query string) []any {
+		t.Helper()
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/v1/virtualLives/jp/list?"+query, nil))
+		if resp.Code != http.StatusOK {
+			t.Fatalf("%s: expected status 200, got %d: %s", query, resp.Code, resp.Body.String())
+		}
+		var body struct {
+			Items      []map[string]any `json:"items"`
+			Pagination map[string]any   `json:"pagination"`
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		result := make([]any, 0, len(body.Items))
+		for _, item := range body.Items {
+			if _, leaked := item["virtualLiveCharacters"]; leaked {
+				t.Fatalf("list item leaks detail fields: %v", item)
+			}
+			result = append(result, item["id"])
+		}
+		if body.Pagination["total"] != float64(len(result)) {
+			t.Fatalf("%s: total %v for %d items", query, body.Pagination["total"], len(result))
+		}
+		return result
+	}
+
+	for _, testCase := range []struct {
+		query string
+		want  []any
+	}{
+		{query: "character=21", want: []any{501.0, 502.0}},
+		{query: "character=1,5", want: []any{502.0, 503.0}},
+		{query: "character=21&name=solo", want: []any{501.0}},
+		{query: "character=21&sort_by=startAt&sort_order=desc", want: []any{502.0, 501.0}},
+		{query: "character=99", want: []any{}},
+		{query: "character=21,,21", want: []any{501.0, 502.0}},
+	} {
+		if got := ids(testCase.query); !reflect.DeepEqual(got, testCase.want) {
+			t.Fatalf("%s: got ids %v, want %v", testCase.query, got, testCase.want)
+		}
+	}
+}
+
+func TestVirtualLiveListRejectsNonNumericCharacter(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	router := gin.New()
+	router.GET("/api/v1/virtualLives/:region/list", newReadyVirtualLiveHandler(&fakeVirtualLiveHandlerCache{listItems: virtualLiveListFixture()}).List)
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/v1/virtualLives/jp/list?character=miku", nil))
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("expected status 400, got %d: %s", resp.Code, resp.Body.String())
+	}
+}
+
+// projectionVirtualLiveCache answers projection and index-key reads the way
+// the PostgreSQL store does, so a test can tell them apart from full reads.
+type projectionVirtualLiveCache struct {
+	*fakeVirtualLiveHandlerCache
+}
+
+func (cache *projectionVirtualLiveCache) LoadProjection(_ context.Context, _, entity string) (*masterdata.Projection, error) {
+	records := cache.listByEntity[entity]
+	keys := make([]string, len(records))
+	for position, record := range records {
+		keys[position], _ = masterdata.CanonicalKeyPart(record["id"])
+	}
+	return masterdata.BuildProjection(entity, keys, records), nil
+}
+
+func (cache *projectionVirtualLiveCache) ListKeysByIndex(_ context.Context, _, entity, index string, lookups [][]any) ([][]string, error) {
+	results := make([][]string, len(lookups))
+	for position, lookup := range lookups {
+		key, _ := masterdata.IndexLookupKey(lookup...)
+		results[position] = []string{}
+		for _, record := range cache.listByEntity[entity] {
+			if slices.Contains(masterdata.IndexKeys(record, index), key) {
+				recordKey, _ := masterdata.CanonicalKeyPart(record["id"])
+				results[position] = append(results[position], recordKey)
+			}
+		}
+	}
+	return results, nil
+}
+
+func TestVirtualLiveFilteredListReadsNoFullVirtualLives(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cache := &projectionVirtualLiveCache{fakeVirtualLiveHandlerCache: &fakeVirtualLiveHandlerCache{
+		listByEntity: map[string][]map[string]any{
+			"gamecharacterunits": {{"id": 1, "gameCharacterId": 1}},
+			"virtuallives": {
+				{"id": 501, "name": "A", "startAt": 1000, "virtualLiveCharacters": []any{map[string]any{"gameCharacterUnitId": 1}}},
+				{"id": 502, "name": "B", "startAt": 2000, "virtualLiveCharacters": []any{map[string]any{"gameCharacterUnitId": 2}}},
+			},
+		},
+	}}
+	statusStore := &fakeVirtualLiveHandlerStatusStore{statuses: []masterdata.SyncStatus{{Region: "jp", Status: "success"}}}
+	router := gin.New()
+	router.GET("/api/v1/virtualLives/:region/list", NewVirtualLiveHandler(usecase.NewMasterDataSyncUsecase(nil, nil, cache, statusStore, nil, 1)).List)
+
+	for _, query := range []string{"character=1", "name=a", "spoiler=false"} {
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/v1/virtualLives/jp/list?"+query, nil))
+		if resp.Code != http.StatusOK {
+			t.Fatalf("%s: expected status 200, got %d: %s", query, resp.Code, resp.Body.String())
+		}
+	}
+	if slices.Contains(cache.listAllCalls, "virtuallives") {
+		t.Fatalf("expected no full virtuallives read, got ListAll calls %v", cache.listAllCalls)
+	}
+}
