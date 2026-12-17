@@ -50,6 +50,10 @@ var entityProjections = map[string][]string{
 	// What MySekai music records show of their music and hide as spoilers.
 	"musics":           {"id", "title", "assetbundleName", "publishedAt"},
 	"musicsoundtracks": {"id", "seq", "title", "musicSoundTrackCategoryId", "assetbundleName", "assetbundleFileName"},
+	// What the music list's masterLevel and appendLevel sorts read.
+	"musicdifficulties": {
+		"musicId", "musicDifficulty", "playLevel",
+	},
 	"mysekaifixtures": {
 		"id", "seq", "name", "pronunciation", "mysekaiFixtureType", "mysekaiFixtureMainGenreId",
 		"mysekaiFixtureSubGenreId", "mysekaiSettableLayoutType", "gridSize", "mysekaiFixtureTagGroup",
