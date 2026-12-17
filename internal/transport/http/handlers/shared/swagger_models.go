@@ -1421,6 +1421,13 @@ type MasterDataLeaseResponse struct {
 	Lease  *MasterDataLease `json:"lease"` // null when sync lease coordination is disabled
 }
 
+// EdgeCachePurgeResponse lists the Cloudflare cache tags a manual purge
+// purged.
+type EdgeCachePurgeResponse struct {
+	Status string   `json:"status" example:"ok"`
+	Tags   []string `json:"tags" example:"region-all,region-jp"`
+}
+
 type ProfileUser struct {
 	ID          string `json:"id"`
 	Username    string `json:"username"`

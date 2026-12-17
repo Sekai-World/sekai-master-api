@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -97,6 +99,11 @@ type Config struct {
 	CacheTTL                      time.Duration
 	CacheMaxEntryBytes            int
 	EdgeCacheEnabled              bool
+	EdgeCachePurgeEnabled         bool
+	EdgeCachePurgeZoneID          string
+	EdgeCachePurgeAPIToken        string
+	EdgeCachePurgeExtraTags       []string
+	EdgeCachePurgeAPIBaseURL      string
 	MasterDataAutoSync            bool
 	MasterDataRecoverInterrupted  bool
 	MasterDataPollIntervalSeconds int
@@ -175,6 +182,11 @@ func Load() Config {
 		CacheTTL:                      time.Duration(getEnvInt("CACHE_TTL_SECONDS", 21600)) * time.Second,
 		CacheMaxEntryBytes:            getEnvInt("CACHE_MAX_ENTRY_BYTES", 1<<20),
 		EdgeCacheEnabled:              getEnvBool("EDGE_CACHE_ENABLED", false),
+		EdgeCachePurgeEnabled:         getEnvBool("EDGE_CACHE_PURGE_ENABLED", false),
+		EdgeCachePurgeZoneID:          strings.TrimSpace(getEnv("EDGE_CACHE_PURGE_ZONE_ID", "")),
+		EdgeCachePurgeAPIToken:        strings.TrimSpace(getEnv("EDGE_CACHE_PURGE_API_TOKEN", "")),
+		EdgeCachePurgeExtraTags:       normalizeCacheTags(getEnvList("EDGE_CACHE_PURGE_EXTRA_TAGS")),
+		EdgeCachePurgeAPIBaseURL:      strings.TrimRight(strings.TrimSpace(getEnv("EDGE_CACHE_PURGE_API_BASE_URL", DefaultEdgeCachePurgeAPIBaseURL)), "/"),
 		MasterDataAutoSync:            getEnvBool("MASTER_DATA_AUTO_SYNC", true),
 		MasterDataRecoverInterrupted:  getEnvBool("MASTER_DATA_RECOVER_INTERRUPTED_SYNC", true),
 		MasterDataPollIntervalSeconds: masterDataPollIntervalSeconds(getEnvInt("MASTER_DATA_POLL_INTERVAL_SECONDS", defaultMasterDataPollIntervalSeconds)),
@@ -307,6 +319,70 @@ func (cfg Config) ValidateDatabaseDriver() error {
 	default:
 		return fmt.Errorf("unsupported DATABASE_DRIVER %q: PostgreSQL is the only supported database (SQLite support was removed); unset DATABASE_DRIVER or set it to pgx", cfg.DatabaseDriverName)
 	}
+}
+
+// DefaultEdgeCachePurgeAPIBaseURL is the Cloudflare API v4 base URL.
+const DefaultEdgeCachePurgeAPIBaseURL = "https://api.cloudflare.com/client/v4"
+
+// ValidateEdgeCachePurge checks the purge settings. A role that owns the sync
+// lifecycle purges the edge after each successful region sync, so with
+// EDGE_CACHE_PURGE_ENABLED it needs the zone id and the API token. The serve
+// role only uses the flag to select the long edge lifetimes and needs
+// neither.
+func (cfg Config) ValidateEdgeCachePurge() error {
+	if !cfg.EdgeCachePurgeEnabled || !cfg.OwnsSyncLifecycle() {
+		return nil
+	}
+	var missing []string
+	if cfg.EdgeCachePurgeZoneID == "" {
+		missing = append(missing, "EDGE_CACHE_PURGE_ZONE_ID")
+	}
+	if cfg.EdgeCachePurgeAPIToken == "" {
+		missing = append(missing, "EDGE_CACHE_PURGE_API_TOKEN")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("EDGE_CACHE_PURGE_ENABLED=true in role %s requires %s", cfg.Role, strings.Join(missing, " and "))
+	}
+	return validateEdgeCachePurgeAPIBaseURL(cfg.EdgeCachePurgeAPIBaseURL)
+}
+
+// validateEdgeCachePurgeAPIBaseURL requires an absolute https URL, so the API
+// token never travels in clear text; plain http is accepted only for a
+// loopback host (tests).
+func validateEdgeCachePurgeAPIBaseURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if raw == "" || err != nil || parsed.Host == "" {
+		return fmt.Errorf("EDGE_CACHE_PURGE_API_BASE_URL %q must be an absolute https URL", raw)
+	}
+	switch parsed.Scheme {
+	case "https":
+		return nil
+	case "http":
+		host := parsed.Hostname()
+		if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
+			return nil
+		}
+	}
+	return fmt.Errorf("EDGE_CACHE_PURGE_API_BASE_URL %q must use https (http only for a loopback host)", raw)
+}
+
+// normalizeCacheTags trims, lower-cases (Cloudflare cache tags are
+// case-insensitive), and de-duplicates tags, keeping their first order.
+func normalizeCacheTags(tags []string) []string {
+	normalized := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, tag := range tags {
+		tag = strings.ToLower(strings.TrimSpace(tag))
+		if tag == "" {
+			continue
+		}
+		if _, duplicate := seen[tag]; duplicate {
+			continue
+		}
+		seen[tag] = struct{}{}
+		normalized = append(normalized, tag)
+	}
+	return normalized
 }
 
 func (cfg Config) NormalizedOIDCIssuerURL() string {

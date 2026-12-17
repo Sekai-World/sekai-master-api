@@ -18,6 +18,7 @@ func registerAdminRoutes(
 	profileHandler *adminhandlers.ProfileHandler,
 	masterDataEventHandler *adminhandlers.MasterDataEventHandler,
 	masterDataAdminHandler *adminhandlers.MasterDataAdminHandler,
+	edgeCacheAdminHandler *adminhandlers.EdgeCacheAdminHandler,
 ) {
 	router.GET("/admin/login", adminUIHandler.LoginPage)
 	router.GET("/admin", adminUIHandler.DashboardPage)
@@ -34,4 +35,5 @@ func registerAdminRoutes(
 	admin.GET("/master-data/lease", masterDataAdminHandler.Lease)
 	admin.POST("/master-data/sync", masterDataAdminHandler.Sync)
 	admin.POST("/master-data/sync/force", masterDataAdminHandler.ForceSync)
+	admin.POST("/master-data/edge-cache/purge", edgeCacheAdminHandler.Purge)
 }

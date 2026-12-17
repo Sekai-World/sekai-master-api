@@ -634,3 +634,94 @@ func TestCoordinateShutdownDoesNotCancelSharedCtxDuringHTTPDrain(t *testing.T) {
 		t.Fatal("server.Shutdown was canceled (context.Canceled) instead of draining in-flight requests")
 	}
 }
+
+type fakeEdgePurger struct {
+	closed      atomic.Int32
+	hadDeadline atomic.Bool
+	wasDone     atomic.Bool
+	budget      atomic.Int64
+	err         error
+}
+
+func (purger *fakeEdgePurger) Close(ctx context.Context) error {
+	purger.closed.Add(1)
+	deadline, ok := ctx.Deadline()
+	purger.hadDeadline.Store(ok)
+	purger.budget.Store(int64(time.Until(deadline)))
+	purger.wasDone.Store(ctx.Err() != nil)
+	return purger.err
+}
+
+// The flush gets a fresh context bounded by the remaining shutdown budget
+// and the grace cap; with no budget left it gets an ended context, so
+// pending purges are dropped at once.
+func TestCloseEdgePurgerBudget(t *testing.T) {
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	cancelled, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	short, cancelShort := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelShort()
+	long, cancelLong := context.WithTimeout(context.Background(), time.Hour)
+	defer cancelLong()
+
+	for _, tc := range []struct {
+		name      string
+		ctx       context.Context
+		wantDone  bool
+		maxBudget time.Duration
+	}{
+		{"deadline passed", expired, true, 0},
+		{"cancelled without deadline", cancelled, true, 0},
+		{"remaining budget", short, false, 2 * time.Second},
+		{"capped by the grace", long, false, edgePurgeFlushGrace},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			purger := &fakeEdgePurger{}
+			closeEdgePurger(tc.ctx, purger, nopLogger())
+			if purger.closed.Load() != 1 || purger.wasDone.Load() != tc.wantDone {
+				t.Fatalf("closed %d times, context done %v; want once, done %v", purger.closed.Load(), purger.wasDone.Load(), tc.wantDone)
+			}
+			if !tc.wantDone && (time.Duration(purger.budget.Load()) > tc.maxBudget || time.Duration(purger.budget.Load()) < tc.maxBudget-time.Second) {
+				t.Fatalf("flush budget %s, want about %s", time.Duration(purger.budget.Load()), tc.maxBudget)
+			}
+		})
+	}
+}
+
+// The edge cache purger is closed (flushing a pending purge) once the workers
+// have drained, within the shared shutdown deadline; a failed flush is logged
+// but does not fail the exit.
+func TestCoordinateShutdownClosesEdgePurgerWithinDeadline(t *testing.T) {
+	serverErrCh := make(chan error, 1)
+	serverErrCh <- http.ErrServerClosed
+	startedCh := make(chan context.Context, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	startedCh <- ctx
+	cancelCh := make(chan context.CancelFunc, 1)
+	cancelCh <- cancel
+	httpErrCh := make(chan error, 1)
+	httpErrCh <- nil
+	purger := &fakeEdgePurger{err: errors.New("flush cut short")}
+
+	err := coordinateShutdown(&shutdownCoordination{
+		logger:            nopLogger(),
+		serverErrCh:       serverErrCh,
+		shutdownStartedCh: startedCh,
+		shutdownCancelCh:  cancelCh,
+		drainDoneCh:       make(chan struct{}),
+		httpErrCh:         httpErrCh,
+		lifecycleWG:       &sync.WaitGroup{},
+		hub:               &fakeHub{},
+		edgePurger:        purger,
+		shutdownTimeout:   2 * time.Second,
+		appCancel:         func() {},
+	})
+	if err != nil {
+		t.Fatalf("coordinateShutdown() = %v, want a failed purge flush not to fail the exit", err)
+	}
+	if purger.closed.Load() != 1 || !purger.hadDeadline.Load() {
+		t.Fatalf("purger closed %d times (deadline %v), want once within the shutdown deadline", purger.closed.Load(), purger.hadDeadline.Load())
+	}
+}

@@ -21,7 +21,7 @@ import (
 func TestCachedRoutesAreClassifiedAndKeyedAcrossRegions(t *testing.T) {
 	for _, route := range cachedRoutes {
 		policy, ok := edgeCacheRoutes[route]
-		if !ok || policy.Fresh <= 0 {
+		if !ok || !policy.Cacheable() {
 			t.Errorf("cached route %s is not an edge-cacheable route", route)
 		}
 		if !strings.Contains(route, "/:region/") {
