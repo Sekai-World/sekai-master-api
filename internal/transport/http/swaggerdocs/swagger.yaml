@@ -1,5 +1,15 @@
 basePath: /api/v1
 definitions:
+  admin.edgeCachePurgeRequest:
+    properties:
+      regions:
+        description: Regions to purge; empty purges every answer of this API (master-data).
+        example:
+        - jp
+        items:
+          type: string
+        type: array
+    type: object
   admin.masterDataSyncRequest:
     properties:
       region:
@@ -649,6 +659,19 @@ definitions:
       name: {}
       startAt: {}
       unit: {}
+    type: object
+  shared.EdgeCachePurgeResponse:
+    properties:
+      status:
+        example: ok
+        type: string
+      tags:
+        example:
+        - region-all
+        - region-jp
+        items:
+          type: string
+        type: array
     type: object
   shared.ErrorBody:
     properties:
@@ -3360,6 +3383,50 @@ paths:
           schema:
             $ref: '#/definitions/shared.ErrorResponse'
       summary: Start admin login with OIDC provider
+      tags:
+      - admin
+  /admin/master-data/edge-cache/purge:
+    post:
+      consumes:
+      - application/json
+      description: Purges region-<region> and region-all for the given regions, or
+        master-data (every answer of this API) without regions, plus EDGE_CACHE_PURGE_EXTRA_TAGS.
+      parameters:
+      - description: Optional regions to purge
+        in: body
+        name: payload
+        schema:
+          $ref: '#/definitions/admin.edgeCachePurgeRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/shared.EdgeCachePurgeResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/shared.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/shared.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/shared.ErrorResponse'
+        "502":
+          description: Bad Gateway
+          schema:
+            $ref: '#/definitions/shared.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/shared.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Purge the Cloudflare edge cache by tag
       tags:
       - admin
   /admin/master-data/events:

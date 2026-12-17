@@ -15,6 +15,7 @@ import (
 	"sekai-master-api/internal/config"
 	"sekai-master-api/internal/domain/masterdata"
 	"sekai-master-api/internal/startup"
+	"sekai-master-api/internal/transport/http/edgecache"
 	"sekai-master-api/internal/transport/http/responsecache"
 	"sekai-master-api/internal/usecase"
 )
@@ -45,7 +46,7 @@ func newEdgeCacheTestRouterWith(t *testing.T, role config.AppRole, enabled, read
 		EdgeCacheEnabled:   enabled,
 		CacheTTL:           time.Hour,
 		MasterDataSources:  map[string]config.MasterDataSource{"jp": {Region: "jp"}},
-	}, nil, mockVerifier{}, masterDataSync, nil, startupState, context.Background(), cacheStore)
+	}, nil, mockVerifier{}, masterDataSync, nil, startupState, context.Background(), cacheStore, nil)
 	if err != nil {
 		t.Fatalf("NewRouter() error = %v", err)
 	}
@@ -108,8 +109,8 @@ func TestEdgeCacheCrossRegionRoutes(t *testing.T) {
 		t.Fatalf("cross-region routes = %v, want %v", got, want)
 	}
 	for route, policy := range edgeCacheRoutes {
-		if policy.CrossRegion && policy.Fresh > time.Minute {
-			t.Errorf("cross-region route %s is fresh for %s, want the live tier", route, policy.Fresh)
+		if policy.CrossRegion && policy.Tier != edgecache.TierLive {
+			t.Errorf("cross-region route %s is in tier %d, want the live tier", route, policy.Tier)
 		}
 	}
 }

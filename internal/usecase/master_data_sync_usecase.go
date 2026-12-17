@@ -139,6 +139,28 @@ type MasterDataEventPublisher interface {
 	PublishMasterDataUpdated(ctx context.Context, event masterdata.SyncUpdatedEvent) error
 }
 
+// MasterDataRegionSyncNotifier learns that a region's public answers may have
+// changed (the edge cache purger). With long edge lifetimes a missed call is
+// days of stale answers and an extra one is cheap, so it is called whenever
+// the store or the region's sync state may have changed:
+//
+//   - after every run that passed the running status, whatever its outcome
+//     (success, a failure after writes started, a status save that failed);
+//     wroteData reports whether the run reached the store write: a run that
+//     failed before it (a load failure, the rate-limit fallback) changed only
+//     the region's sync state, not its stored data;
+//   - when a skip rebuilt derived data (indexes, projections), with
+//     wroteData;
+//   - when a skip follows a latest status other than success, with
+//     wroteData, since an earlier run may have rewritten the store without a
+//     call reaching the notifier.
+//
+// Only a clean skip after a successful latest status does not call it.
+// RegionSynced must not block: it is called on the sync path.
+type MasterDataRegionSyncNotifier interface {
+	RegionSynced(region string, wroteData bool)
+}
+
 // MasterDataSyncLeaseCoordinator is the cross-pod sync ownership contract
 // (docs/distributed-sync-coordination.md). Acquire returns
 // masterdata.ErrSyncLeaseHeld when another unexpired owner holds the lease;
@@ -173,6 +195,10 @@ type MasterDataSyncUsecase struct {
 	leaseHeartbeatTimeout time.Duration
 	leaseReleaseTimeout   time.Duration
 	currentLeaseToken     atomic.Int64
+
+	// regionSyncNotifier, when set, is told about each region whose answers
+	// may have changed; nil disables it.
+	regionSyncNotifier MasterDataRegionSyncNotifier
 
 	// lifecycleDone carries the done channel of the application lifecycle
 	// context. When set, it cancels long-running background sync workers (admin
@@ -263,6 +289,30 @@ func (usecase *MasterDataSyncUsecase) SetLeaseCoordinator(coordinator MasterData
 	}
 	usecase.leaseCoordinator = coordinator
 	usecase.leaseHeartbeatTimeout = heartbeatInterval
+}
+
+// SetRegionSyncNotifier registers notifier to be told about each region whose
+// public answers may have changed (MasterDataRegionSyncNotifier). A nil
+// notifier disables it.
+func (usecase *MasterDataSyncUsecase) SetRegionSyncNotifier(notifier MasterDataRegionSyncNotifier) {
+	if usecase == nil {
+		return
+	}
+	usecase.regionSyncNotifier = notifier
+}
+
+// notifyRegionSynced calls the notifier. A panicking notifier is logged and
+// never fails the sync.
+func (usecase *MasterDataSyncUsecase) notifyRegionSynced(region string, wroteData bool) {
+	if usecase.regionSyncNotifier == nil {
+		return
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			usecase.logf("sync region notifier failed region=%s error=%v", region, recovered)
+		}
+	}()
+	usecase.regionSyncNotifier.RegionSynced(region, wroteData)
 }
 
 // leaseReleaseBudget is the context budget for releasing the lease after a
@@ -783,7 +833,9 @@ type regionSyncTask struct {
 	startedAt      time.Time
 	resolvedCommit string
 	cacheReady     bool
-	recordFailure  func(region string, err error)
+	// wroteData is set once the run starts writing the store.
+	wroteData     bool
+	recordFailure func(region string, err error)
 }
 
 // syncRegion runs one region through the shortcut checks and the full sync
@@ -869,10 +921,21 @@ func (task *regionSyncTask) maybeSkipRegionSync(ctx, regionCtx context.Context) 
 	if task.force {
 		return false
 	}
-	if task.trySkipUnchangedCommit(ctx, regionCtx) {
+	if task.trySkipUnchangedCommit(ctx, regionCtx) || task.trySkipChangedCommit(regionCtx) {
+		task.notifyAfterSkip()
 		return true
 	}
-	return task.trySkipChangedCommit(regionCtx)
+	return false
+}
+
+// notifyAfterSkip tells the notifier about a skipped region whose latest
+// status before this run was not success: that run (failed, interrupted, or
+// unable to save its status) may have rewritten the store, and its purge may
+// never have been sent.
+func (task *regionSyncTask) notifyAfterSkip() {
+	if task.latestStatus != "success" {
+		task.usecase.notifyRegionSynced(task.source.Region, true)
+	}
 }
 
 // trySkipUnchangedCommit short-circuits a region whose remote commit matches
@@ -912,6 +975,7 @@ func (task *regionSyncTask) trySkipWhenStoreHasRegion(ctx, regionCtx context.Con
 		}
 		if len(indexed) > 0 {
 			task.usecase.logf("sync compare region=%s commit=%s derived_data_built=%v", task.source.Region, task.resolvedCommit, indexed)
+			task.usecase.notifyRegionSynced(task.source.Region, true)
 		}
 	}
 	if !task.usecase.versionPayloadStored(regionCtx, task.source) {
@@ -992,6 +1056,10 @@ func (task *regionSyncTask) runRegionFullSync(ctx, regionCtx context.Context) {
 	if task.persistRunningStatus(ctx) {
 		return
 	}
+	// From here on the run changes the region's sync state and may rewrite
+	// the store, so whatever its outcome the region's answers may have
+	// changed; wroteData records whether the store write started.
+	defer func() { task.usecase.notifyRegionSynced(task.source.Region, task.wroteData) }()
 	task.publishLoadPhase(ctx)
 
 	collectorCtx := task.collectorContext(ctx, regionCtx)
@@ -1027,6 +1095,7 @@ func (task *regionSyncTask) runRegionFullSync(ctx, regionCtx context.Context) {
 		UpdatedAt:      time.Now().UTC(),
 	})
 
+	task.wroteData = true
 	if task.storeRegionPayload(ctx, collectorCtx, payload) {
 		return
 	}
@@ -1303,7 +1372,9 @@ func (task *regionSyncTask) storeRegionVersionPayload(ctx, regionCtx context.Con
 // success write leaves the running status current (persistRunningStatus
 // guarantees it was written), so the response cache keeps bypassing the
 // region and readers answer uncached from the new data until the next sync;
-// the old revision never keys answers computed from the new data.
+// the old revision never keys answers computed from the new data. The region
+// sync notifier is told by runRegionFullSync, whether or not the status was
+// saved.
 func (task *regionSyncTask) finishRegionSuccess(ctx context.Context, fileCount int) {
 	duration := time.Since(task.startedAt).Milliseconds()
 	task.usecase.logf("sync success region=%s files=%d duration_ms=%d", task.source.Region, fileCount, duration)
@@ -1423,6 +1494,7 @@ func (usecase *MasterDataSyncUsecase) trySkipRegionWithUnchangedManifest(ctx con
 		}
 		if len(built) > 0 {
 			usecase.logf("sync compare region=%s commit=%s derived_data_built=%v", source.Region, resolvedCommit, built)
+			usecase.notifyRegionSynced(source.Region, true)
 		}
 	}
 

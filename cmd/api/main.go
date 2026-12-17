@@ -16,6 +16,7 @@ import (
 	"sekai-master-api/internal/auth"
 	"sekai-master-api/internal/config"
 	"sekai-master-api/internal/domain/masterdata"
+	"sekai-master-api/internal/edgepurge"
 	"sekai-master-api/internal/logging"
 	"sekai-master-api/internal/observability"
 	"sekai-master-api/internal/repository"
@@ -157,6 +158,40 @@ func main() {
 	appCtx, appCancel := context.WithCancel(context.Background())
 	defer appCancel()
 	masterDataSyncUsecase.SetLifecycleContext(appCtx)
+	if err := cfg.ValidateEdgeCachePurge(); err != nil {
+		logger.Fatalf("invalid edge cache purge configuration: %v", err)
+	}
+	// The edge cache purger (docs/api.md, "Caching Headers") runs only in the
+	// roles that own the sync lifecycle; serve only uses
+	// EDGE_CACHE_PURGE_ENABLED for the edge lifetimes.
+	var edgePurger *edgepurge.Purger
+	if cfg.EdgeCachePurgeEnabled && cfg.OwnsSyncLifecycle() {
+		edgePurger, err = edgepurge.New(edgepurge.Options{
+			ZoneID:    cfg.EdgeCachePurgeZoneID,
+			APIToken:  cfg.EdgeCachePurgeAPIToken,
+			BaseURL:   cfg.EdgeCachePurgeAPIBaseURL,
+			Regions:   regionCodes(masterDataSources),
+			ExtraTags: cfg.EdgeCachePurgeExtraTags,
+		})
+		if err != nil {
+			logger.Fatalf("failed to initialize edge cache purge: %v", err)
+		}
+		masterDataSyncUsecase.SetRegionSyncNotifier(edgePurger)
+		// A purge lost with a previous process (killed inside the debounce,
+		// dropped at shutdown, or never sent) is covered by purging
+		// everything once at start.
+		edgePurger.PurgeEverything()
+		logger.Infow("edge cache purge enabled", "extra_tags", cfg.EdgeCachePurgeExtraTags)
+	}
+	if cfg.EdgeCachePurgeEnabled && !cfg.EdgeCacheEnabled && cfg.Role != config.AppRoleControl {
+		logger.Warnw("EDGE_CACHE_PURGE_ENABLED is set but EDGE_CACHE_ENABLED is off: public answers carry no edge cache headers, so the long lifetimes do not apply")
+	}
+	// Only a non-nil purger goes into the shutdown interface, so a nil check
+	// there means what it says.
+	var edgePurgeShutdown edgePurgeCloser
+	if edgePurger != nil {
+		edgePurgeShutdown = edgePurger
+	}
 	if err := observability.RegisterMasterDataMetrics(masterDataSyncUsecase); err != nil {
 		logger.Fatalf("failed to register master data metrics: %v", err)
 	}
@@ -176,7 +211,7 @@ func main() {
 		cacheStore = responseCacheStore
 		logger.Infow("response cache enabled", "ttl", cfg.CacheTTL.String(), "max_entry_bytes", cfg.CacheMaxEntryBytes)
 	}
-	router, gitHubWebhookHandler, err := transport.NewRouter(cfg, db.SQL, tokenVerifier, masterDataSyncUsecase, masterDataEventHub, startupState, appCtx, cacheStore)
+	router, gitHubWebhookHandler, err := transport.NewRouter(cfg, db.SQL, tokenVerifier, masterDataSyncUsecase, masterDataEventHub, startupState, appCtx, cacheStore, edgePurger)
 	if err != nil {
 		logger.Fatalf("failed to initialize router: %v", err)
 	}
@@ -296,6 +331,7 @@ func main() {
 		syncUsecase:       masterDataSyncUsecase,
 		webhook:           gitHubWebhookHandler,
 		hub:               masterDataEventHub,
+		edgePurger:        edgePurgeShutdown,
 		shutdownTimeout:   shutdownTimeout,
 		appCancel:         appCancel,
 	})
@@ -338,6 +374,7 @@ type shutdownCoordination struct {
 	syncUsecase       syncWorkerWaiter
 	webhook           webhookShutdown
 	hub               eventHubCloser
+	edgePurger        edgePurgeCloser
 	shutdownTimeout   time.Duration
 	appCancel         context.CancelFunc
 }
@@ -369,6 +406,7 @@ func coordinateShutdown(c *shutdownCoordination) error {
 	syncUsecase := c.syncUsecase
 	webhook := c.webhook
 	hub := c.hub
+	edgePurger := c.edgePurger
 	shutdownTimeout := c.shutdownTimeout
 	appCancel := c.appCancel
 
@@ -443,6 +481,12 @@ func coordinateShutdown(c *shutdownCoordination) error {
 		// invoked by the server shutdown callback, and in the serve-error path it
 		// was invoked directly above.
 		appCancel()
+	}
+
+	// The sync workers have stopped, so no region can finish anymore: flush
+	// pending edge cache purges within what is left of the deadline.
+	if edgePurger != nil {
+		closeEdgePurger(workerCtx, edgePurger, logger)
 	}
 
 	// Only the signal-driven path requires the shared deadline and drainDone
@@ -540,6 +584,15 @@ func applyRoleSubcommandFromArgs() {
 	case config.AppRoleServe, config.AppRoleControl, config.AppRoleStandalone:
 		_ = os.Setenv("APP_ROLE", os.Args[1])
 	}
+}
+
+// regionCodes returns the region codes of sources.
+func regionCodes(sources []masterdata.Source) []string {
+	regions := make([]string, 0, len(sources))
+	for _, source := range sources {
+		regions = append(regions, source.Region)
+	}
+	return regions
 }
 
 func buildMasterDataSources(cfg config.Config) []masterdata.Source {

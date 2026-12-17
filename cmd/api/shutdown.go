@@ -36,6 +36,37 @@ type eventHubCloser interface {
 	Close()
 }
 
+// edgePurgeCloser is implemented by the edge cache purger: Close flushes a
+// pending purge within ctx and stops it.
+type edgePurgeCloser interface {
+	Close(ctx context.Context) error
+}
+
+// edgePurgeFlushGrace caps how long shutdown waits for the edge cache purge
+// flush.
+const edgePurgeFlushGrace = 10 * time.Second
+
+// closeEdgePurger flushes pending edge cache purges with a fresh context that
+// ends at the shutdown deadline, or after edgePurgeFlushGrace if that comes
+// first. It is fresh so that cancelling the shared deadline context once the
+// HTTP drain is done cannot cut the flush short. With no budget left (the
+// deadline passed, or ctx has none and is already done) the purges are
+// dropped at once; the purge at the next process start covers them. A failed
+// flush is logged and never fails the exit.
+func closeEdgePurger(ctx context.Context, purger edgePurgeCloser, logger *zap.SugaredLogger) {
+	budget := edgePurgeFlushGrace
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline))
+	} else if ctx.Err() != nil {
+		budget = 0
+	}
+	flushCtx, cancel := context.WithTimeout(context.Background(), max(budget, 0))
+	defer cancel()
+	if err := purger.Close(flushCtx); err != nil {
+		logger.Errorw("edge cache purge flush did not complete; pending purges dropped", "error", err)
+	}
+}
+
 // newShutdownSignalChannel returns a buffered channel subscribed to SIGTERM and
 // SIGINT. The buffer allows a second signal to be observed without being dropped.
 func newShutdownSignalChannel() chan os.Signal {

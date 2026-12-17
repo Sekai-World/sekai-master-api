@@ -94,3 +94,34 @@ zot.dna.moe/sekai-world/sekai-master-api:X.Y.Z`.
    `tag: "<previous-version>@<previous-digest>"` and run `helm upgrade`.
 3. Verify the running pods report the expected version before treating the
    rollback as complete.
+4. With edge cache purging on, purge `master-data` afterwards (see
+   [Edge cache purge](#edge-cache-purge)).
+
+## Edge cache purge
+
+With `EDGE_CACHE_PURGE_ENABLED=true`, public answers stay at the Cloudflare
+edge for up to a day (live) or a week (catalogue), and the control role
+purges them by tag ([api.md](api.md#purging)).
+
+- **Required after a rollout (or rollback) that changes response bodies:**
+  once every serve pod runs the new build, purge everything:
+
+  ```sh
+  curl -X POST https://master-api-admin.example.com/api/v1/admin/master-data/edge-cache/purge \
+    -H "Authorization: Bearer $ADMIN_TOKEN"
+  ```
+
+  The control process purges `master-data` when it starts, but that covers
+  only its own restart and may run before the serve pods have rolled; serve
+  pods still on the old build would refill the edge with old answers.
+- **Enable order:** set the flag (with `EDGE_CACHE_PURGE_ZONE_ID` and
+  `EDGE_CACHE_PURGE_API_TOKEN`) on the control role first, then on the serve
+  role. The other way round, serve pods hand out long lifetimes before
+  anything purges them.
+- **Disable order:** unset the flag on the serve role first, then on the
+  control role, then purge `master-data` by hand (from a control pod that
+  still has purging on, or the Cloudflare dashboard), since answers cached
+  with the long lifetimes would otherwise stay.
+- The purge rate limit (one request per 15 s) is per process. Manual purges
+  sent to several pods at once are not counted together against Cloudflare's
+  limit of 5 requests a minute per account.

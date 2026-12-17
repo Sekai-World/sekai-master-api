@@ -16,6 +16,7 @@ import (
 
 	"sekai-master-api/internal/auth"
 	"sekai-master-api/internal/config"
+	"sekai-master-api/internal/edgepurge"
 	"sekai-master-api/internal/startup"
 	"sekai-master-api/internal/transport/http/edgecache"
 	adminhandlers "sekai-master-api/internal/transport/http/handlers/admin"
@@ -34,8 +35,9 @@ import (
 )
 
 // NewRouter builds the HTTP router. cacheStore enables the response cache for
-// the cachedRoutes; nil disables it.
-func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, masterDataSync *usecase.MasterDataSyncUsecase, masterDataEvents *usecase.MasterDataEventHub, startupState *startup.State, lifecycleCtx context.Context, cacheStore responsecache.Store) (*gin.Engine, *systemhandlers.GitHubWebhookHandler, error) {
+// the cachedRoutes; nil disables it. edgePurger serves the manual edge cache
+// purge admin route; nil answers it 503.
+func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, masterDataSync *usecase.MasterDataSyncUsecase, masterDataEvents *usecase.MasterDataEventHub, startupState *startup.State, lifecycleCtx context.Context, cacheStore responsecache.Store, edgePurger *edgepurge.Purger) (*gin.Engine, *systemhandlers.GitHubWebhookHandler, error) {
 	router := gin.New()
 
 	regions := configuredRegions(cfg)
@@ -81,6 +83,11 @@ func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, 
 	lookupHandler := lookuphandlers.NewLookupHandler(masterDataSync)
 	virtualLiveHandler := virtuallivehandlers.NewVirtualLiveHandler(masterDataSync)
 	masterDataAdminHandler := adminhandlers.NewMasterDataAdminHandler(masterDataSync, startupState)
+	var purger adminhandlers.EdgeCachePurger
+	if edgePurger != nil {
+		purger = edgePurger
+	}
+	edgeCacheAdminHandler := adminhandlers.NewEdgeCacheAdminHandler(purger)
 
 	role := cfg.Role
 	admin, err := setupAdminHandlers(cfg, masterDataEvents)
@@ -134,19 +141,22 @@ func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, 
 		tokenVerifier:          tokenVerifier,
 		admin:                  admin,
 		masterDataAdminHandler: masterDataAdminHandler,
+		edgeCacheAdminHandler:  edgeCacheAdminHandler,
 	}, lifecycleCtx)
 
 	return router, gitHubWebhookHandler, nil
 }
 
 // newEdgeCache returns the edge cache headers when EDGE_CACHE_ENABLED is on,
-// and nil otherwise. Extracted from NewRouter to keep its cognitive
-// complexity within budget.
+// and nil otherwise. EDGE_CACHE_PURGE_ENABLED selects the long tier lifetimes
+// in every role that serves public routes, so the serve role needs no purge
+// credentials. Extracted from NewRouter to keep its cognitive complexity
+// within budget.
 func newEdgeCache(cfg config.Config, regions []string) *edgecache.Edge {
 	if !cfg.EdgeCacheEnabled {
 		return nil
 	}
-	return edgecache.New(edgecache.Options{Routes: edgeCacheRoutes, Regions: regions})
+	return edgecache.New(edgecache.Options{Routes: edgeCacheRoutes, Regions: regions, Purged: cfg.EdgeCachePurgeEnabled})
 }
 
 // configuredRegions returns the region codes of the configured master-data
@@ -244,6 +254,7 @@ type routeDeps struct {
 	tokenVerifier          auth.TokenVerifier
 	admin                  *adminHandlerBundle
 	masterDataAdminHandler *adminhandlers.MasterDataAdminHandler
+	edgeCacheAdminHandler  *adminhandlers.EdgeCacheAdminHandler
 }
 
 // registerRoleRoutes wires role-specific routes. Extracted from NewRouter to keep
@@ -282,6 +293,7 @@ func registerRoleRoutes(deps *routeDeps, lifecycleCtx context.Context) {
 			deps.admin.profile,
 			deps.admin.masterDataEvents,
 			deps.masterDataAdminHandler,
+			deps.edgeCacheAdminHandler,
 		)
 	}
 }

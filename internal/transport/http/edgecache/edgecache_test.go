@@ -83,6 +83,12 @@ type testServer struct {
 //	/api/v1/admin/thing           not classified
 func newTestServer(t *testing.T, maxBuffer int, respond func(c *gin.Context, now time.Time)) *testServer {
 	t.Helper()
+	return newTestServerPurged(t, false, maxBuffer, respond)
+}
+
+// newTestServerPurged is newTestServer with Options.Purged.
+func newTestServerPurged(t *testing.T, purged bool, maxBuffer int, respond func(c *gin.Context, now time.Time)) *testServer {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	server := &testServer{clock: &clock{now: testNow}, calls: &atomic.Int64{}}
 	edge := New(Options{
@@ -95,6 +101,7 @@ func newTestServer(t *testing.T, maxBuffer int, respond func(c *gin.Context, now
 			"/api/v1/health":              Never,
 		},
 		Regions:        []string{"jp", "en"},
+		Purged:         purged,
 		MaxBufferBytes: maxBuffer,
 		Now:            server.clock.Now,
 	})
@@ -242,6 +249,46 @@ func TestLifetimeBoundedByValidUntil(t *testing.T) {
 			response := newTestServer(t, 0, validFor(tc.valid)).get(tc.path)
 			expectHeaders(t, tc.name, response.Header(), map[string]string{HeaderCDNCacheControl: tc.cdn, "Cache-Control": publicCacheControl})
 		})
+	}
+}
+
+// The tier lifetimes in both modes: short without a purge after each sync,
+// long with it, and in both still bounded by cachehint.ValidUntil.
+func TestTierLifetimesInBothModes(t *testing.T) {
+	const day = 24 * time.Hour
+	for _, tc := range []struct {
+		name   string
+		purged bool
+		path   string
+		valid  time.Duration
+		cdn    string
+	}{
+		{"short catalogue", false, "/api/v1/plain/jp", 0, "max-age=300, stale-while-revalidate=604800"},
+		{"short live", false, "/api/v1/live/jp", 0, "max-age=60, stale-while-revalidate=3600"},
+		{"short cross-region", false, "/api/v1/cross/jp", 0, "max-age=60, stale-while-revalidate=3600"},
+		{"purged catalogue", true, "/api/v1/plain/jp", 0, "max-age=604800, stale-while-revalidate=2592000"},
+		{"purged catalogue through the response cache", true, "/api/v1/cached/jp/list", 0, "max-age=604800, stale-while-revalidate=2592000"},
+		{"purged region-less catalogue", true, "/api/v1/global", 0, "max-age=604800, stale-while-revalidate=2592000"},
+		{"purged live", true, "/api/v1/live/jp", 0, "max-age=86400, stale-while-revalidate=2592000"},
+		{"purged cross-region", true, "/api/v1/cross/jp", 0, "max-age=86400, stale-while-revalidate=2592000"},
+		{"purged live within fresh", true, "/api/v1/live/jp", 10 * time.Minute, "max-age=600, stale-while-revalidate=0"},
+		{"purged live within stale", true, "/api/v1/live/jp", 3 * day, "max-age=86400, stale-while-revalidate=172800"},
+		{"purged catalogue within fresh", true, "/api/v1/plain/jp", 2 * day, "max-age=172800, stale-while-revalidate=0"},
+		{"purged catalogue within stale", true, "/api/v1/plain/jp", 10 * day, "max-age=604800, stale-while-revalidate=259200"},
+		{"purged catalogue beyond stale", true, "/api/v1/plain/jp", 60 * day, "max-age=604800, stale-while-revalidate=2592000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			respond := okJSON
+			if tc.valid > 0 {
+				respond = validFor(tc.valid)
+			}
+			response := newTestServerPurged(t, tc.purged, 0, respond).get(tc.path)
+			expectHeaders(t, tc.name, response.Header(), map[string]string{HeaderCDNCacheControl: tc.cdn, "Cache-Control": publicCacheControl})
+		})
+	}
+	for _, purged := range []bool{false, true} {
+		expectHeaders(t, "never route", newTestServerPurged(t, purged, 0, okJSON).get("/api/v1/health").Header(), noStoreHeaders)
+		expectHeaders(t, "changes within a second", newTestServerPurged(t, purged, 0, validFor(500*time.Millisecond)).get("/api/v1/live/jp").Header(), noStoreHeaders)
 	}
 }
 

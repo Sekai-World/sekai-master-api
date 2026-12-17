@@ -117,6 +117,74 @@ const docTemplate = `{
                 }
             }
         },
+        "/admin/master-data/edge-cache/purge": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Purges region-\u003cregion\u003e and region-all for the given regions, or master-data (every answer of this API) without regions, plus EDGE_CACHE_PURGE_EXTRA_TAGS.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "Purge the Cloudflare edge cache by tag",
+                "parameters": [
+                    {
+                        "description": "Optional regions to purge",
+                        "name": "payload",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/admin.edgeCachePurgeRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/shared.EdgeCachePurgeResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/shared.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/shared.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/shared.ErrorResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/shared.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/shared.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/admin/master-data/events": {
             "get": {
                 "security": [
@@ -6678,6 +6746,21 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "admin.edgeCachePurgeRequest": {
+            "type": "object",
+            "properties": {
+                "regions": {
+                    "description": "Regions to purge; empty purges every answer of this API (master-data).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "jp"
+                    ]
+                }
+            }
+        },
         "admin.masterDataSyncRequest": {
             "type": "object",
             "properties": {
@@ -7644,6 +7727,25 @@ const docTemplate = `{
                 "name": {},
                 "startAt": {},
                 "unit": {}
+            }
+        },
+        "shared.EdgeCachePurgeResponse": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "example": "ok"
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "region-all",
+                        "region-jp"
+                    ]
+                }
             }
         },
         "shared.ErrorBody": {
