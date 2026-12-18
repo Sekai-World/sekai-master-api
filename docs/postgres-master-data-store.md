@@ -183,7 +183,10 @@ CREATE TABLE master_record_index (
     PRIMARY KEY (region, entity, index_name, index_key)
 );
 
--- List projections (masterdata.ProjectionFields): gob + zstd, as today.
+-- List projections (masterdata.ProjectionFields): gob + zstd, as today. The
+-- entity column holds the projection name: the entity for its list projection,
+-- or `<entity>#search` (masterdata.SearchProjection) for the slim search
+-- projections of musics, cards, and events.
 CREATE TABLE master_projections (
     region     text        NOT NULL,
     entity     text        NOT NULL,
@@ -251,7 +254,7 @@ the index or order of one sync with the blocks of another.
 | `ListAll` | All blocks of the entity. Go decodes them in parallel and orders the records by `position`. |
 | `ListByPage` | First `record_count` and `order_keys`; Go slices the page's keys. Then the `GetByIDs` statement. Across a concurrent sync, a key removed between the two statements is skipped, which matches today's Redis behavior. |
 | `ListByIndex` | The entity's index version, the postings for the lookup values, and a block probe for every posted key, in one statement. The probe computes sort keys with the SQL function `master_block_sort_key()`, which a test pins to the Go function. Go returns records in posting order. |
-| `LoadProjection` | `SELECT version, body FROM master_projections WHERE region = $1 AND entity = $2` |
+| `LoadProjection` | The entity's `record_count` joined with `version, body` of the named projection (`master_projections.entity` is the projection name), in one statement |
 | `HasEntityRecords` | `SELECT record_count > 0 FROM master_entities WHERE ...` |
 | version payload | `SELECT payload FROM master_versions WHERE region = $1` |
 
@@ -314,7 +317,12 @@ Per entity file, on `control` and `standalone`:
    3. **Postings.** If the records changed or `index_version` differs,
       delete the entity's postings and `COPY` the new ones.
    4. **Projection.** If the records changed or `projection_version` differs,
-      upsert the projection.
+      upsert the entity's projections: its list projection and, for musics,
+      cards, and events, its search projection. `projection_version` records
+      `masterdata.EntityProjectionVersion`, which covers both, so a change to
+      either definition rebuilds them. Each projection row keeps its own
+      `version`; a row whose version is stale is answered from the entity's
+      blocks.
    5. **Entity row.** Upsert `master_entities` with the revision, digest,
       count and versions.
 4. **Parallelism.** Up to `MASTER_DATA_REGION_FILE_CONCURRENCY` entity

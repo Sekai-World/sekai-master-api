@@ -90,8 +90,9 @@ items as that kind's list, and `pagination`; `page` and `page_size` (default
 the lists unless `spoiler=true`. The region must be ready for each requested
 kind (`503 REGION_DATA_NOT_READY` otherwise); other values return
 `400 INVALID_REQUEST`. Names are matched in the `musics`, `cards`, and `events`
-list projections of every region, read concurrently, and only the page's
-musics and events are read as records.
+search projections of every region (the ID, names, order time, and spoiler
+times only), read concurrently, and only the page's records are read in full,
+with one `GetByIDs` per kind.
 
 An unfiltered, unsorted music or event list that hides spoilers pages the
 `musics` or `events` list projection and reads only the page's records. A

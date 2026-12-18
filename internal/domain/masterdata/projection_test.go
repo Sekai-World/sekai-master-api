@@ -3,6 +3,7 @@ package masterdata
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -93,5 +94,48 @@ func TestProjectionVersionNamesItsFields(t *testing.T) {
 	}
 	if ProjectionVersion("cardepisodes") != "" || NewProjectionBuilder("cardepisodes") != nil {
 		t.Fatal("expected entities without projections to have no version or builder")
+	}
+}
+
+func TestSearchProjectionIsNamedAndVersionedApart(t *testing.T) {
+	if SearchProjection("Musics") != "musics#search" || SearchProjection("gachas") != "" {
+		t.Fatalf("unexpected search projection names %q %q", SearchProjection("Musics"), SearchProjection("gachas"))
+	}
+	if ProjectionEntity("musics#search") != "musics" || ProjectionEntity("musics") != "musics" {
+		t.Fatalf("unexpected projection entities %q %q", ProjectionEntity("musics#search"), ProjectionEntity("musics"))
+	}
+	if !reflect.DeepEqual(EntityProjections("cards"), []string{"cards", "cards#search"}) || !reflect.DeepEqual(EntityProjections("gachas"), []string{"gachas"}) || len(EntityProjections("cardepisodes")) != 0 {
+		t.Fatalf("unexpected entity projections %v %v %v", EntityProjections("cards"), EntityProjections("gachas"), EntityProjections("cardepisodes"))
+	}
+	if ProjectionVersion("events#search") != projectionLayoutVersion+":id,name,startAt" || ProjectionVersion("gachas#search") != "" {
+		t.Fatalf("unexpected search projection versions %q %q", ProjectionVersion("events#search"), ProjectionVersion("gachas#search"))
+	}
+	// An entity's stored version covers every projection, so a change to the
+	// search projection rebuilds it; an entity with only a list projection
+	// keeps that projection's version.
+	if EntityProjectionVersion("events") != ProjectionVersion("events")+"|"+ProjectionVersion("events#search") {
+		t.Fatalf("unexpected events projections version %q", EntityProjectionVersion("events"))
+	}
+	if EntityProjectionVersion("gachas") != ProjectionVersion("gachas") || EntityProjectionVersion("cardepisodes") != "" {
+		t.Fatalf("unexpected list-only projections versions %q %q", EntityProjectionVersion("gachas"), EntityProjectionVersion("cardepisodes"))
+	}
+	for _, entity := range []string{"musics", "cards", "events"} {
+		if !slices.Contains(ProjectedEntities(), entity) {
+			t.Fatalf("expected %s among projected entities %v", entity, ProjectedEntities())
+		}
+	}
+}
+
+func TestSearchProjectionKeepsOnlyItsFields(t *testing.T) {
+	records := decodeRecords(t, `[
+		{"id":2,"title":"Two","pronunciation":"つー","publishedAt":1700000000000,"lyricist":"L","assetbundleName":"ab_2"},
+		{"id":1,"title":"One","publishedAt":null}
+	]`)
+	projection := BuildProjection(SearchProjection("musics"), []string{"2", "1"}, records)
+	if !reflect.DeepEqual(projection.Rows(), []map[string]any{
+		{"id": float64(2), "title": "Two", "pronunciation": "つー", "publishedAt": float64(1700000000000)},
+		{"id": float64(1), "title": "One"},
+	}) {
+		t.Fatalf("unexpected search projection rows %v", projection.Rows())
 	}
 }

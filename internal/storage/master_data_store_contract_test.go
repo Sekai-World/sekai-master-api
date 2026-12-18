@@ -45,6 +45,9 @@ type contractBackend struct {
 	// markDerivedDataStale makes the stored relation index and projection
 	// versions of entity out of date, as a definition change would.
 	markDerivedDataStale func(t *testing.T, store contractStore, region, entity string)
+	// markProjectionStale makes one stored projection's own version out of
+	// date, as a sync that has not rebuilt it yet leaves it.
+	markProjectionStale func(t *testing.T, store contractStore, region, projection string)
 }
 
 func contractBackends() []contractBackend {
@@ -60,6 +63,13 @@ func contractBackends() []contractBackend {
 UPDATE master_entities SET index_version = 'stale', projection_version = 'stale'
 WHERE region = $1 AND entity = $2`, region, entity); err != nil {
 					t.Fatalf("mark stale: %v", err)
+				}
+			},
+			markProjectionStale: func(t *testing.T, store contractStore, region, projection string) {
+				pool := store.(*PostgresMasterDataStore).pool
+				if _, err := pool.Exec(context.Background(), `
+UPDATE master_projections SET version = 'stale' WHERE region = $1 AND entity = $2`, region, projection); err != nil {
+					t.Fatalf("mark projection stale: %v", err)
 				}
 			},
 		},
@@ -270,6 +280,14 @@ func TestStoreContractReads(t *testing.T) {
 		if err != nil || strings.Join(projection.Keys, ",") != "3,1,2,1010201,2,"+masterdata.AutoRecordKey([]byte(`{"prefix":"no id","characterId":4}`))+",4" {
 			t.Fatalf("cards projection keys = %v %v", projection, err)
 		}
+		// The search projection has the same rows and only its own fields.
+		search, err := store.LoadProjection(ctx, "jp", masterdata.SearchProjection("cards"))
+		if err != nil || !reflect.DeepEqual(search.Keys, projection.Keys) || len(search.Columns) != len(masterdata.ProjectionFields(masterdata.SearchProjection("cards"))) {
+			t.Fatalf("cards search projection = %v %v", search, err)
+		}
+		if value, ok := search.Value("prefix", 1); !ok || value != projectionValue(t, projection, "prefix", 1) {
+			t.Fatalf("cards search projection prefix = %v %v", value, ok)
+		}
 		if empty, err := store.LoadProjection(ctx, "jp", "costume3ds"); err != nil || empty.Len() != 0 {
 			t.Fatalf("absent projection = %v %v", empty, err)
 		}
@@ -317,6 +335,10 @@ func TestStoreContractRestoreReplacesRecords(t *testing.T) {
 		projection, err := store.LoadProjection(ctx, "jp", "cards")
 		if err != nil || strings.Join(projection.Keys, ",") != "1,5" {
 			t.Fatalf("projection after restore = %v %v", projection, err)
+		}
+		search, err := store.LoadProjection(ctx, "jp", masterdata.SearchProjection("cards"))
+		if err != nil || strings.Join(search.Keys, ",") != "1,5" {
+			t.Fatalf("search projection after restore = %v %v", search, err)
 		}
 		// Files the partial payload does not name are untouched.
 		if gachas, err := store.ListAll(ctx, "jp", "gachas"); err != nil || len(gachas) != 2 {
@@ -377,6 +399,7 @@ func TestStoreContractRebuildsStaleDerivedData(t *testing.T) {
 		wantEpisodes, _ := store.ListByIndex(ctx, "jp", "cardepisodes", "cardId", [][]any{{1}, {2}})
 		wantEpisodeKeys, _ := store.ListKeysByIndex(ctx, "jp", "cardepisodes", "cardId", [][]any{{1}, {2}})
 		wantProjection, _ := store.LoadProjection(ctx, "jp", "cards")
+		wantSearch, _ := store.LoadProjection(ctx, "jp", masterdata.SearchProjection("cards"))
 		if !reflect.DeepEqual(wantEpisodeKeys, [][]string{{"11", "12"}, {"21"}}) {
 			t.Fatalf("episode keys = %#v", wantEpisodeKeys)
 		}
@@ -394,6 +417,10 @@ func TestStoreContractRebuildsStaleDerivedData(t *testing.T) {
 		if got, err := store.LoadProjection(ctx, "jp", "cards"); err != nil || !reflect.DeepEqual(got, wantProjection) {
 			t.Fatalf("stale projection read = %v %v", got, err)
 		}
+		backend.markProjectionStale(t, store, "jp", masterdata.SearchProjection("cards"))
+		if got, err := store.LoadProjection(ctx, "jp", masterdata.SearchProjection("cards")); err != nil || !reflect.DeepEqual(got, wantSearch) {
+			t.Fatalf("stale search projection read = %v %v", got, err)
+		}
 
 		rebuilt, err := store.EnsureDerivedEntityData(ctx, "jp")
 		if err != nil || strings.Join(rebuilt, ",") != "cardepisodes,cards" {
@@ -407,6 +434,9 @@ func TestStoreContractRebuildsStaleDerivedData(t *testing.T) {
 		}
 		if got, err := store.LoadProjection(ctx, "jp", "cards"); err != nil || !reflect.DeepEqual(got, wantProjection) {
 			t.Fatalf("rebuilt projection read = %v %v", got, err)
+		}
+		if got, err := store.LoadProjection(ctx, "jp", masterdata.SearchProjection("cards")); err != nil || !reflect.DeepEqual(got, wantSearch) {
+			t.Fatalf("rebuilt search projection read = %v %v", got, err)
 		}
 	})
 }
@@ -492,4 +522,15 @@ func joinedFieldValues(records []map[string]any, field string) string {
 		values[index] = fmt.Sprint(record[field])
 	}
 	return strings.Join(values, ",")
+}
+
+// projectionValue returns a projection field's value, failing the test when
+// the row lacks it.
+func projectionValue(t *testing.T, projection *masterdata.Projection, field string, row int) any {
+	t.Helper()
+	value, ok := projection.Value(field, row)
+	if !ok {
+		t.Fatalf("projection row %d has no %s", row, field)
+	}
+	return value
 }

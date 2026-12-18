@@ -40,17 +40,14 @@ type SearchHandler struct {
 	kinds          []searchKind
 }
 
-// searchKind is one kind of result: the entity, the list projection fields
-// its names are matched in, the field it is ordered by, and the list's own
-// item builder.
+// searchKind is one kind of result: the entity, the search projection
+// fields its names are matched in, the field it is ordered by, and the list's
+// own item builder, which gets the page's full records.
 type searchKind struct {
 	name       string
 	nameFields []string
 	orderField string
-	// fullRecords marks kinds whose list builder needs the full records,
-	// read for the page only; the others build from the projection rows.
-	fullRecords bool
-	build       func(ctx context.Context, region string, syncedRegions []string, records []map[string]any, includeSpoilers bool) ([]map[string]any, error)
+	build      func(ctx context.Context, region string, syncedRegions []string, records []map[string]any, includeSpoilers bool) ([]map[string]any, error)
 }
 
 func NewSearchHandler(masterDataSync *usecase.MasterDataSyncUsecase, musics *musichandlers.MusicHandler, cards *cardhandlers.CardHandler, events *eventhandlers.EventHandler) *SearchHandler {
@@ -58,7 +55,7 @@ func NewSearchHandler(masterDataSync *usecase.MasterDataSyncUsecase, musics *mus
 		masterDataSync: masterDataSync,
 		kinds: []searchKind{
 			{
-				name: "musics", nameFields: []string{"title", "pronunciation"}, orderField: "publishedAt", fullRecords: true,
+				name: "musics", nameFields: []string{"title", "pronunciation"}, orderField: "publishedAt",
 				build: musics.BuildListItems,
 			},
 			{
@@ -68,7 +65,7 @@ func NewSearchHandler(masterDataSync *usecase.MasterDataSyncUsecase, musics *mus
 				},
 			},
 			{
-				name: "events", nameFields: []string{"name"}, orderField: "startAt", fullRecords: true,
+				name: "events", nameFields: []string{"name"}, orderField: "startAt",
 				build: func(ctx context.Context, region string, _ []string, records []map[string]any, _ bool) ([]map[string]any, error) {
 					return events.BuildListItems(ctx, region, records)
 				},
@@ -225,7 +222,7 @@ type searchData struct {
 
 // loadSearchData reads, a bounded number at once and in one round, the
 // successfully synced regions, whether region is ready for each kind, and the
-// kinds' list projections of region and of every configured region. A
+// kinds' search projections of region and of every configured region. A
 // successfully synced region that is not configured is read after.
 func (handler *SearchHandler) loadSearchData(ctx context.Context, region string, kinds []searchKind) (searchData, error) {
 	data := searchData{ready: make([]bool, len(kinds)), projections: map[string][]*masterdata.Projection{}}
@@ -269,7 +266,7 @@ func (handler *SearchHandler) loadSearchData(ctx context.Context, region string,
 	return data, group.Wait()
 }
 
-// loadProjections starts reading each kind's list projection of regions on
+// loadProjections starts reading each kind's search projection of regions on
 // group into projections, indexed by region, then kind.
 func (handler *SearchHandler) loadProjections(ctx context.Context, group *errgroup.Group, projections map[string][]*masterdata.Projection, regions []string, kinds []searchKind) {
 	for _, region := range regions {
@@ -277,7 +274,7 @@ func (handler *SearchHandler) loadProjections(ctx context.Context, group *errgro
 		projections[region] = byKind
 		for position, kind := range kinds {
 			group.Go(func() error {
-				projection, err := handler.masterDataSync.LoadProjection(ctx, region, kind.name)
+				projection, err := handler.masterDataSync.LoadProjection(ctx, region, masterdata.SearchProjection(kind.name))
 				byKind[position] = projection
 				return err
 			})
@@ -361,11 +358,11 @@ func sortNewestFirst(rows []map[string]any, field string) {
 	})
 }
 
-// buildItems builds a page of kind's list items for region, reading the full
-// records of the page when the kind's builder needs them.
+// buildItems builds a page of kind's list items for region from the page's
+// full records, read in one batch.
 func (handler *SearchHandler) buildItems(ctx context.Context, kind searchKind, region string, syncedRegions []string, rows []map[string]any, includeSpoilers bool) ([]map[string]any, error) {
-	records := rows
-	if kind.fullRecords && len(rows) > 0 {
+	records := []map[string]any{}
+	if len(rows) > 0 {
 		ids := make([]string, len(rows))
 		for position, row := range rows {
 			ids[position] = masterdata.RecordID(row)

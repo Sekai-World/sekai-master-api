@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -2600,5 +2601,24 @@ func TestSyncAllBuildsRelationIndexesWhenSkippingUnchangedCommit(t *testing.T) {
 				t.Fatalf("expected full sync=%v, got loadCalls=%d", test.wantLoaded, loader.loadCalls)
 			}
 		})
+	}
+}
+
+func TestLoadProjectionBuildsSearchProjectionFromItsEntity(t *testing.T) {
+	cache := &fakeCurrentEventCache{events: []map[string]any{
+		{"id": float64(2), "name": "Two", "startAt": float64(200), "closedAt": float64(300), "eventType": "marathon"},
+		{"id": float64(1), "name": "One", "startAt": float64(100)},
+	}}
+	usecase := NewMasterDataSyncUsecase(nil, nil, cache, nil, nil, 1)
+
+	projection, err := usecase.LoadProjection(context.Background(), "jp", masterdata.SearchProjection("events"))
+	if err != nil {
+		t.Fatalf("load search projection: %v", err)
+	}
+	if !reflect.DeepEqual(projection.Keys, []string{"2", "1"}) || !reflect.DeepEqual(projection.Rows(), []map[string]any{
+		{"id": float64(2), "name": "Two", "startAt": float64(200)},
+		{"id": float64(1), "name": "One", "startAt": float64(100)},
+	}) {
+		t.Fatalf("unexpected search projection %v %v", projection.Keys, projection.Rows())
 	}
 }

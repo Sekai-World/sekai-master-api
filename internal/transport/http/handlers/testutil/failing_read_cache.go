@@ -80,7 +80,7 @@ func (cache *FailingReadCache) ListKeysByIndex(ctx context.Context, region, enti
 }
 
 func (cache *FailingReadCache) LoadProjection(ctx context.Context, region string, entity string) (*masterdata.Projection, error) {
-	if cache.failsList(entity) {
+	if cache.failsList(masterdata.ProjectionEntity(entity)) {
 		return nil, ErrReadFailed
 	}
 	return cache.inner().LoadProjection(ctx, region, entity)

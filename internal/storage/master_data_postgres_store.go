@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -173,41 +174,43 @@ WHERE region = $1 AND entity = $2`, region, entity).Scan(&storedDigest, &indexVe
 	}
 	return storedDigest != nil && *storedDigest == postgresSourceDigest(digest) &&
 		indexVersion == masterdata.IndexVersion(entity) &&
-		projectionVersion == masterdata.ProjectionVersion(entity), nil
+		projectionVersion == masterdata.EntityProjectionVersion(entity), nil
 }
 
 // collectedEntity is one entity's records, keyed, in source order, with the
-// relation indexes and projection built from them.
+// relation indexes and projections built from them.
 type collectedEntity struct {
-	keys       []string
-	records    [][]byte
-	revision   string
-	indexes    map[string]map[string][]string
-	projection *masterdata.ProjectionBuilder
+	keys        []string
+	records     [][]byte
+	revision    string
+	indexes     map[string]map[string][]string
+	projections map[string]*masterdata.ProjectionBuilder
 }
 
 // collectEntity keys the records and builds their derived data: every
-// occurrence of a key feeds the indexes and the projection with its own
+// occurrence of a key feeds the indexes and the projections with its own
 // record.
 func collectEntity(entity string, rawRecords []json.RawMessage, legacyRecords []any) (*collectedEntity, error) {
 	keyer := newRecordKeyer(entity)
 	collected := &collectedEntity{
-		keys:       make([]string, 0, len(rawRecords)+len(legacyRecords)),
-		records:    make([][]byte, 0, len(rawRecords)+len(legacyRecords)),
-		indexes:    newEntityIndexes(entity),
-		projection: masterdata.NewProjectionBuilder(entity),
+		keys:        make([]string, 0, len(rawRecords)+len(legacyRecords)),
+		records:     make([][]byte, 0, len(rawRecords)+len(legacyRecords)),
+		indexes:     newEntityIndexes(entity),
+		projections: newEntityProjections(entity),
 	}
 	digest := sha256.New()
 	add := func(key string, body []byte, record map[string]any) {
 		collected.keys = append(collected.keys, key)
 		collected.records = append(collected.records, body)
-		if len(collected.indexes) > 0 || collected.projection != nil {
+		if len(collected.indexes) > 0 || len(collected.projections) > 0 {
 			if record == nil {
 				record = rawRecordMap(body)
 			}
 			addToEntityIndexes(collected.indexes, key, record)
-			if collected.projection != nil && record != nil {
-				collected.projection.Add(key, record)
+			if record != nil {
+				for _, builder := range collected.projections {
+					builder.Add(key, record)
+				}
 			}
 		}
 		_, _ = digest.Write([]byte(strconv.Itoa(len(key)) + ":" + key + ":" + strconv.Itoa(len(body)) + ":"))
@@ -249,7 +252,7 @@ func (store *PostgresMasterDataStore) writeEntity(ctx context.Context, region, e
 	if err != nil {
 		return err
 	}
-	projection, err := encodeProjection(collected.projection)
+	projections, err := encodeProjections(collected.projections)
 	if err != nil {
 		return fmt.Errorf("projection region %s entity %s: %w", region, entity, err)
 	}
@@ -275,8 +278,8 @@ WHERE region = $1 AND entity = $2 FOR UPDATE`, region, entity).Scan(&storedRevis
 				return err
 			}
 		}
-		if recordsChanged || projectionVersion != masterdata.ProjectionVersion(entity) {
-			if err := replaceProjection(ctx, tx, region, entity, projection); err != nil {
+		if recordsChanged || projectionVersion != masterdata.EntityProjectionVersion(entity) {
+			if err := replaceProjections(ctx, tx, region, entity, projections); err != nil {
 				return err
 			}
 		}
@@ -300,7 +303,7 @@ ON CONFLICT (region, entity) DO UPDATE SET
 	projection_version = EXCLUDED.projection_version,
 	updated_at = EXCLUDED.updated_at`,
 				region, entity, collected.revision, sourceDigest, len(collected.keys), orderKeys,
-				masterdata.IndexVersion(entity), masterdata.ProjectionVersion(entity), time.Now().UTC())
+				masterdata.IndexVersion(entity), masterdata.EntityProjectionVersion(entity), time.Now().UTC())
 		} else {
 			_, err = tx.Exec(ctx, `
 UPDATE master_entities SET
@@ -309,7 +312,7 @@ UPDATE master_entities SET
 	projection_version = $5,
 	updated_at = $6
 WHERE region = $1 AND entity = $2`,
-				region, entity, sourceDigest, masterdata.IndexVersion(entity), masterdata.ProjectionVersion(entity), time.Now().UTC())
+				region, entity, sourceDigest, masterdata.IndexVersion(entity), masterdata.EntityProjectionVersion(entity), time.Now().UTC())
 		}
 		if err != nil {
 			return fmt.Errorf("write entity region %s entity %s: %w", region, entity, err)
@@ -318,15 +321,29 @@ WHERE region = $1 AND entity = $2`,
 	})
 }
 
-func encodeProjection(builder *masterdata.ProjectionBuilder) ([]byte, error) {
-	if builder == nil {
-		return nil, nil
+// newEntityProjections returns a builder for each of entity's projections,
+// keyed by projection name.
+func newEntityProjections(entity string) map[string]*masterdata.ProjectionBuilder {
+	names := masterdata.EntityProjections(entity)
+	builders := make(map[string]*masterdata.ProjectionBuilder, len(names))
+	for _, name := range names {
+		builders[name] = masterdata.NewProjectionBuilder(name)
 	}
-	body, err := masterdata.EncodeProjection(builder.Build())
-	if err != nil {
-		return nil, err
+	return builders
+}
+
+// encodeProjections encodes each of an entity's projections, keyed by
+// projection name.
+func encodeProjections(builders map[string]*masterdata.ProjectionBuilder) (map[string][]byte, error) {
+	bodies := make(map[string][]byte, len(builders))
+	for name, builder := range builders {
+		body, err := masterdata.EncodeProjection(builder.Build())
+		if err != nil {
+			return nil, err
+		}
+		bodies[name] = compressBlob(body)
 	}
-	return compressBlob(body), nil
+	return bodies, nil
 }
 
 func replaceBlocks(ctx context.Context, tx pgx.Tx, region, entity string, blocks []encodedBlock) error {
@@ -362,18 +379,26 @@ func replacePostings(ctx context.Context, tx pgx.Tx, region, entity string, inde
 	return nil
 }
 
-func replaceProjection(ctx context.Context, tx pgx.Tx, region, entity string, body []byte) error {
-	var err error
-	if body == nil {
-		_, err = tx.Exec(ctx, `DELETE FROM master_projections WHERE region = $1 AND entity = $2`, region, entity)
-	} else {
-		_, err = tx.Exec(ctx, `
+// replaceProjections writes entity's projections, keyed by projection name,
+// in the master_projections entity column, and deletes those it has none of.
+func replaceProjections(ctx context.Context, tx pgx.Tx, region, entity string, bodies map[string][]byte) error {
+	names := []string{entity}
+	if search := masterdata.SearchProjection(entity); search != "" {
+		names = append(names, search)
+	}
+	for _, name := range names {
+		var err error
+		if body, ok := bodies[name]; !ok {
+			_, err = tx.Exec(ctx, `DELETE FROM master_projections WHERE region = $1 AND entity = $2`, region, name)
+		} else {
+			_, err = tx.Exec(ctx, `
 INSERT INTO master_projections (region, entity, version, body, updated_at) VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (region, entity) DO UPDATE SET version = EXCLUDED.version, body = EXCLUDED.body, updated_at = EXCLUDED.updated_at`,
-			region, entity, masterdata.ProjectionVersion(entity), body, time.Now().UTC())
-	}
-	if err != nil {
-		return fmt.Errorf("write projection region %s entity %s: %w", region, entity, err)
+				region, name, masterdata.ProjectionVersion(name), body, time.Now().UTC())
+		}
+		if err != nil {
+			return fmt.Errorf("write projection region %s projection %s: %w", region, name, err)
+		}
 	}
 	return nil
 }
@@ -443,8 +468,19 @@ DELETE FROM master_entities WHERE region = $1 AND NOT (entity = ANY($2)) RETURNI
 		if len(removed) == 0 {
 			return nil
 		}
+		// A search projection is keyed by its own name.
+		projectionKeys := slices.Clone(removed)
+		for _, entity := range removed {
+			if search := masterdata.SearchProjection(entity); search != "" {
+				projectionKeys = append(projectionKeys, search)
+			}
+		}
 		for _, table := range []string{"master_blocks", "master_record_index", "master_projections"} {
-			if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE region = $1 AND entity = ANY($2)`, regionName, removed); err != nil {
+			keys := removed
+			if table == "master_projections" {
+				keys = projectionKeys
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE region = $1 AND entity = ANY($2)`, regionName, keys); err != nil {
 				return fmt.Errorf("prune %s region %s: %w", table, regionName, err)
 			}
 		}
@@ -476,7 +512,7 @@ WHERE region = $1 AND entity = $2`, regionName, entity).Scan(&indexVersion, &pro
 			return rebuilt, fmt.Errorf("read entity region %s entity %s: %w", regionName, entity, err)
 		}
 		indexesStale := indexVersion != masterdata.IndexVersion(entity)
-		projectionStale := projectionVersion != masterdata.ProjectionVersion(entity)
+		projectionStale := projectionVersion != masterdata.EntityProjectionVersion(entity)
 		if recordCount == 0 || (!indexesStale && !projectionStale) {
 			continue
 		}
@@ -485,17 +521,18 @@ WHERE region = $1 AND entity = $2`, regionName, entity).Scan(&indexVersion, &pro
 		if err != nil {
 			return rebuilt, err
 		}
-		var projection []byte
+		var projections map[string][]byte
 		if projectionStale {
-			builder := masterdata.NewProjectionBuilder(entity)
-			if builder != nil {
-				for position, record := range records {
-					if record != nil {
-						builder.Add(keys[position], record)
-					}
+			builders := newEntityProjections(entity)
+			for position, record := range records {
+				if record == nil {
+					continue
+				}
+				for _, builder := range builders {
+					builder.Add(keys[position], record)
 				}
 			}
-			if projection, err = encodeProjection(builder); err != nil {
+			if projections, err = encodeProjections(builders); err != nil {
 				return rebuilt, fmt.Errorf("projection region %s entity %s: %w", regionName, entity, err)
 			}
 		}
@@ -511,14 +548,14 @@ WHERE region = $1 AND entity = $2`, regionName, entity).Scan(&indexVersion, &pro
 				}
 			}
 			if projectionStale {
-				if err := replaceProjection(ctx, tx, regionName, entity, projection); err != nil {
+				if err := replaceProjections(ctx, tx, regionName, entity, projections); err != nil {
 					return err
 				}
 			}
 			_, err := tx.Exec(ctx, `
 UPDATE master_entities SET index_version = $3, projection_version = $4, updated_at = $5
 WHERE region = $1 AND entity = $2`,
-				regionName, entity, masterdata.IndexVersion(entity), masterdata.ProjectionVersion(entity), time.Now().UTC())
+				regionName, entity, masterdata.IndexVersion(entity), masterdata.EntityProjectionVersion(entity), time.Now().UTC())
 			return err
 		})
 		if err != nil {
@@ -1122,17 +1159,19 @@ func (store *PostgresMasterDataStore) scanKeysByIndex(ctx context.Context, regio
 	return results, nil
 }
 
-// LoadProjection returns entity's list projection. A region without the
-// entity gets an empty projection. Until sync has built the projection for
-// the stored records, it is built from them.
-func (store *PostgresMasterDataStore) LoadProjection(ctx context.Context, region string, entity string) (_ *masterdata.Projection, err error) {
-	ctx, span := tracing.StartSpan(ctx, "postgres.master_data.load_projection", attribute.String("region", normalizeKey(region)), attribute.String("entity", normalizeKey(entity)))
+// LoadProjection returns a projection: an entity's list projection, named by
+// the entity, or its search projection (masterdata.SearchProjection). A
+// region without the entity gets an empty projection. Until sync has built
+// the projection for the stored records, it is built from them.
+func (store *PostgresMasterDataStore) LoadProjection(ctx context.Context, region string, projection string) (_ *masterdata.Projection, err error) {
+	ctx, span := tracing.StartSpan(ctx, "postgres.master_data.load_projection", attribute.String("region", normalizeKey(region)), attribute.String("entity", normalizeKey(projection)))
 	defer func() { tracing.EndSpan(span, err) }()
 
 	regionName := normalizeKey(region)
-	entityName := normalizeKey(entity)
-	if masterdata.ProjectionVersion(entityName) == "" {
-		return nil, fmt.Errorf("%w: %s", ErrUnknownProjection, entityName)
+	projectionName := normalizeKey(projection)
+	entityName := masterdata.ProjectionEntity(projectionName)
+	if masterdata.ProjectionVersion(projectionName) == "" {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownProjection, projectionName)
 	}
 
 	var recordCount int
@@ -1140,32 +1179,32 @@ func (store *PostgresMasterDataStore) LoadProjection(ctx context.Context, region
 	var body []byte
 	err = store.pool.QueryRow(ctx, `
 SELECT e.record_count, p.version, p.body FROM master_entities e
-LEFT JOIN master_projections p ON p.region = e.region AND p.entity = e.entity
-WHERE e.region = $1 AND e.entity = $2`, regionName, entityName).Scan(&recordCount, &version, &body)
+LEFT JOIN master_projections p ON p.region = e.region AND p.entity = $3
+WHERE e.region = $1 AND e.entity = $2`, regionName, entityName, projectionName).Scan(&recordCount, &version, &body)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && recordCount == 0) {
-		return masterdata.BuildProjection(entityName, nil, nil), nil
+		return masterdata.BuildProjection(projectionName, nil, nil), nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read projection region %s entity %s: %w", regionName, entityName, err)
+		return nil, fmt.Errorf("read projection region %s projection %s: %w", regionName, projectionName, err)
 	}
-	if version == nil || *version != masterdata.ProjectionVersion(entityName) {
-		warnMasterDataScan(ctx, "master data projection not built; building from records", regionName, entityName, "")
+	if version == nil || *version != masterdata.ProjectionVersion(projectionName) {
+		warnMasterDataScan(ctx, "master data projection not built; building from records", regionName, projectionName, "")
 		keys, records, err := store.loadEntityInOrder(ctx, regionName, entityName)
 		if err != nil {
 			return nil, err
 		}
-		return masterdata.BuildProjection(entityName, keys, records), nil
+		return masterdata.BuildProjection(projectionName, keys, records), nil
 	}
 
 	plain, err := decompressBlob(body)
 	if err != nil {
-		return nil, fmt.Errorf("decompress projection region %s entity %s: %w", regionName, entityName, err)
+		return nil, fmt.Errorf("decompress projection region %s projection %s: %w", regionName, projectionName, err)
 	}
-	projection, err := masterdata.DecodeProjection(plain)
+	decoded, err := masterdata.DecodeProjection(plain)
 	if err != nil {
-		return nil, fmt.Errorf("projection region %s entity %s: %w", regionName, entityName, err)
+		return nil, fmt.Errorf("projection region %s projection %s: %w", regionName, projectionName, err)
 	}
-	return projection, nil
+	return decoded, nil
 }
 
 // fetchRecords reads the records stored under keys in one statement and
