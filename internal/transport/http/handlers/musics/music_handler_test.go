@@ -968,7 +968,7 @@ func TestMusicVocalsEnrichCharacterNamesInBatches(t *testing.T) {
 		{region: "jp", entity: "gamecharacters", ids: []string{"25", "3", "404", "44"}},
 		{region: "jp", entity: "outsidecharacters", ids: []string{"3", "4", "999"}},
 	}
-	if !reflect.DeepEqual(cache.getByIDsCalls, wantBatchCalls) {
+	if !reflect.DeepEqual(sortGetByIDsCallsByEntity(cache.getByIDsCalls), wantBatchCalls) {
 		t.Fatalf("expected one de-duplicated batch per character namespace, want %v, got %v", wantBatchCalls, cache.getByIDsCalls)
 	}
 	for _, call := range cache.getByIDCalls {
@@ -1188,10 +1188,20 @@ func assertMusicVideoDescriptor(t *testing.T, rawVideo any, index int, expected 
 	}
 }
 
+// sortGetByIDsCallsByEntity orders batch calls by entity: one prefetch reads
+// its entities concurrently, so their order is not fixed.
+func sortGetByIDsCallsByEntity(calls []fakeMusicGetByIDsCall) []fakeMusicGetByIDsCall {
+	sorted := slices.Clone(calls)
+	slices.SortStableFunc(sorted, func(left, right fakeMusicGetByIDsCall) int {
+		return strings.Compare(left.entity, right.entity)
+	})
+	return sorted
+}
+
 func assertMusicVideoBatchLookupCalls(t *testing.T, cache *musicVideoBatchCache, expected []fakeMusicGetByIDsCall) {
 	t.Helper()
 
-	if !reflect.DeepEqual(cache.getByIDsCalls, expected) {
+	if !reflect.DeepEqual(sortGetByIDsCallsByEntity(cache.getByIDsCalls), expected) {
 		t.Fatalf("expected batched lookups %v, got %v", expected, cache.getByIDsCalls)
 	}
 	for _, call := range cache.getByIDCalls {
