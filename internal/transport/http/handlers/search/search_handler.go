@@ -29,10 +29,11 @@ const (
 	maxSearchQueryRunes   = 100
 	defaultSearchPageSize = 5
 	maxSearchPageSize     = 100
-	// searchReadConcurrency bounds the store reads one search runs at once:
-	// the sync status reads and up to five regions' projections for each of
-	// three kinds.
-	searchReadConcurrency = 8
+	// searchReadConcurrency bounds the store reads one search runs at once.
+	// It covers all of them, the four sync status reads and five regions'
+	// projections for each of three kinds, so a projection decodes while the
+	// others are read; the database pool bounds the queries in flight.
+	searchReadConcurrency = 19
 )
 
 // SearchHandler answers the cross-language search over musics, cards, and
