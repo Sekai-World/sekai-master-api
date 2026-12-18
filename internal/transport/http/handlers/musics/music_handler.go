@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/errgroup"
 
 	"sekai-master-api/internal/domain/masterdata"
 	"sekai-master-api/internal/transport/http/cachehint"
@@ -23,6 +24,10 @@ import (
 )
 
 const musicEnrichmentErrorMessage = "failed to enrich music"
+
+// musicListReadConcurrency bounds the related reads one page of musics runs
+// at once.
+const musicListReadConcurrency = 6
 
 type MusicHandler struct {
 	masterDataSync *usecase.MasterDataSyncUsecase
@@ -282,6 +287,24 @@ func (handler *MusicHandler) List(c *gin.Context) {
 	}
 	if filterOptions.UseRegionLimited && !slices.Contains(syncedRegions, musicRegionLimitedReferenceRegion) {
 		response.Error(c, http.StatusServiceUnavailable, "REGION_DATA_NOT_READY", "region data is updating or unavailable, please try again later")
+		return
+	}
+
+	if !includeSpoilers && !sortOptions.Enabled && !filterOptions.Enabled() {
+		records, pagination, err := shared.PublishedRecordsPage(c.Request.Context(), handler.masterDataSync, region, "musics", page, pageSize)
+		if err != nil {
+			response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to list musics")
+			return
+		}
+		items, err := handler.buildMusicList(c.Request.Context(), region, syncedRegions, nil, records, includeSpoilers)
+		if err != nil {
+			response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to enrich musics")
+			return
+		}
+		response.JSON(c, http.StatusOK, gin.H{
+			"items":      items,
+			"pagination": pagination,
+		})
 		return
 	}
 
@@ -933,6 +956,13 @@ func musicValueContains(value any, query string) bool {
 	}
 }
 
+// BuildListItems builds the music list items of records, full music records
+// of region, exactly as the music list returns them. syncedRegions are the
+// successfully synced regions (SuccessfulSyncRegions).
+func (handler *MusicHandler) BuildListItems(ctx context.Context, region string, syncedRegions []string, records []map[string]any, includeSpoilers bool) ([]map[string]any, error) {
+	return handler.buildMusicList(ctx, region, syncedRegions, nil, records, includeSpoilers)
+}
+
 // buildMusicList enriches a page of musics. availability, when the caller
 // already read it for these musics, is reused; otherwise it is read for the
 // page.
@@ -943,30 +973,54 @@ func (handler *MusicHandler) buildMusicList(ctx context.Context, region string, 
 			musicIDs = append(musicIDs, musicID)
 		}
 	}
+	// The page's related reads are independent; only the difficulties'
+	// release conditions wait for the difficulties.
+	var (
+		difficultyRecords []map[string]any
+		tags              map[string][]string
+		categories        map[string][]string
+		vocalCharacterIDs map[string][]string
+		related           *shared.PrefetchedRecords
+	)
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(musicListReadConcurrency)
 	if availability == nil {
-		loaded, err := handler.loadMusicRegionAvailability(ctx, syncedRegions, musicRecordIDs(records))
-		if err != nil {
-			return nil, err
+		group.Go(func() error {
+			loaded, err := handler.loadMusicRegionAvailability(groupCtx, syncedRegions, musicRecordIDs(records))
+			availability = &loaded
+			return err
+		})
+	}
+	group.Go(func() (err error) {
+		if handler == nil || handler.masterDataSync == nil {
+			return nil
 		}
-		availability = &loaded
-	}
-	difficulties, err := handler.loadMusicDifficultyRecords(ctx, region, musicIDs)
-	if err != nil {
+		difficultyRecords, err = handler.musicRecordsByMusicID(groupCtx, region, "musicdifficulties", musicIDs)
+		if err != nil {
+			return fmt.Errorf("list music difficulties: %w", err)
+		}
+		return nil
+	})
+	group.Go(func() (err error) {
+		tags, err = handler.loadMusicTagRecords(groupCtx, region, musicIDs)
+		return err
+	})
+	group.Go(func() (err error) {
+		categories, err = handler.loadMusicCategoryRecords(groupCtx, region, musicIDs)
+		return err
+	})
+	group.Go(func() (err error) {
+		vocalCharacterIDs, err = handler.loadMusicVocalCharacterIDs(groupCtx, region, musicIDs, includeSpoilers)
+		return err
+	})
+	group.Go(func() (err error) {
+		related, err = handler.prefetchMusicRelations(groupCtx, region, records)
+		return err
+	})
+	if err := group.Wait(); err != nil {
 		return nil, err
 	}
-	tags, err := handler.loadMusicTagRecords(ctx, region, musicIDs)
-	if err != nil {
-		return nil, err
-	}
-	categories, err := handler.loadMusicCategoryRecords(ctx, region, musicIDs)
-	if err != nil {
-		return nil, err
-	}
-	vocalCharacterIDs, err := handler.loadMusicVocalCharacterIDs(ctx, region, musicIDs, includeSpoilers)
-	if err != nil {
-		return nil, err
-	}
-	related, err := handler.prefetchMusicRelations(ctx, region, records)
+	difficulties, err := handler.buildMusicListDifficulties(ctx, region, difficultyRecords, related)
 	if err != nil {
 		return nil, err
 	}
@@ -1099,14 +1153,20 @@ func (handler *MusicHandler) musicRecordsByMusicID(ctx context.Context, region s
 	return slices.Concat(matches...), nil
 }
 
-func (handler *MusicHandler) loadMusicDifficultyRecords(ctx context.Context, region string, musicIDs []string) (map[string][]map[string]any, error) {
-	if handler == nil || handler.masterDataSync == nil {
-		return map[string][]map[string]any{}, nil
-	}
-
-	difficultyRecords, err := handler.musicRecordsByMusicID(ctx, region, "musicdifficulties", musicIDs)
-	if err != nil {
-		return nil, fmt.Errorf("list music difficulties: %w", err)
+// buildMusicListDifficulties builds the list difficulties of
+// difficultyRecords per music ID, reading their release conditions into
+// related with one batched read.
+func (handler *MusicHandler) buildMusicListDifficulties(ctx context.Context, region string, difficultyRecords []map[string]any, related *shared.PrefetchedRecords) (map[string][]map[string]any, error) {
+	var lookup shared.RecordLookup
+	if handler != nil && handler.masterDataSync != nil {
+		conditionIDs := make([]string, 0, len(difficultyRecords))
+		for _, difficulty := range difficultyRecords {
+			conditionIDs = append(conditionIDs, shared.NormalizeAnyID(difficulty["releaseConditionId"]))
+		}
+		if err := related.Add(ctx, map[string][]string{"releaseconditions": conditionIDs}); err != nil {
+			return nil, err
+		}
+		lookup = related.Lookup
 	}
 
 	difficulties := make(map[string][]map[string]any, len(difficultyRecords))
@@ -1115,7 +1175,7 @@ func (handler *MusicHandler) loadMusicDifficultyRecords(ctx context.Context, reg
 		if musicID == "" {
 			continue
 		}
-		item, err := handler.buildMusicDifficulty(ctx, region, difficulty, true)
+		item, err := buildMusicDifficultyWithLookup(ctx, lookup, region, difficulty, true)
 		if err != nil {
 			return nil, err
 		}
@@ -1761,7 +1821,17 @@ func (handler *MusicHandler) loadMusicDifficultiesByMusicID(ctx context.Context,
 }
 
 func (handler *MusicHandler) buildMusicDifficulty(ctx context.Context, region string, difficulty map[string]any, compact bool) (map[string]any, error) {
-	result, err := shared.BuildRecordWithReleaseConditionResult(ctx, handler.masterDataSync, region, difficulty)
+	var lookup shared.RecordLookup
+	if handler.masterDataSync != nil {
+		lookup = handler.masterDataSync.GetByID
+	}
+	return buildMusicDifficultyWithLookup(ctx, lookup, region, difficulty, compact)
+}
+
+// buildMusicDifficultyWithLookup builds a difficulty, reading its release
+// condition through lookup.
+func buildMusicDifficultyWithLookup(ctx context.Context, lookup shared.RecordLookup, region string, difficulty map[string]any, compact bool) (map[string]any, error) {
+	result, err := shared.BuildRecordWithReleaseConditionLookup(ctx, lookup, region, difficulty)
 	if err != nil {
 		return nil, err
 	}

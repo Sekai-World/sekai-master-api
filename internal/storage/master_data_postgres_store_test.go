@@ -521,6 +521,15 @@ func TestPostgresStorePrunesEntitiesTheSourceDropped(t *testing.T) {
 	if err != nil || strings.Join(entities, ",") != "cardepisodes,cards,musicvocals,resourceboxdetails,resourceboxes" {
 		t.Fatalf("entities = %v %v", entities, err)
 	}
+
+	// A pruned entity loses its search projection too.
+	if removed, err := store.PruneRegionEntities(ctx, "jp", []string{"cardEpisodes.json"}); err != nil || !strings.Contains(strings.Join(removed, ","), "cards") {
+		t.Fatalf("removed = %v %v", removed, err)
+	}
+	var projections int
+	if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM master_projections WHERE region = 'jp' AND entity IN ('cards', 'cards#search')`).Scan(&projections); err != nil || projections != 0 {
+		t.Fatalf("master_projections keeps %d cards rows (%v)", projections, err)
+	}
 }
 
 func storedEntities(ctx context.Context, db *DB, region string) ([]string, error) {

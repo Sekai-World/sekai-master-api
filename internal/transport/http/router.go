@@ -26,6 +26,7 @@ import (
 	gamenewshandlers "sekai-master-api/internal/transport/http/handlers/gamenews"
 	lookuphandlers "sekai-master-api/internal/transport/http/handlers/lookups"
 	musichandlers "sekai-master-api/internal/transport/http/handlers/musics"
+	searchhandlers "sekai-master-api/internal/transport/http/handlers/search"
 	systemhandlers "sekai-master-api/internal/transport/http/handlers/system"
 	virtuallivehandlers "sekai-master-api/internal/transport/http/handlers/virtuallives"
 	"sekai-master-api/internal/transport/http/middleware"
@@ -82,6 +83,7 @@ func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, 
 	gachaHandler := gachahandlers.NewGachaHandler(masterDataSync)
 	lookupHandler := lookuphandlers.NewLookupHandler(masterDataSync)
 	virtualLiveHandler := virtuallivehandlers.NewVirtualLiveHandler(masterDataSync)
+	searchHandler := searchhandlers.NewSearchHandler(masterDataSync, musicHandler, cardHandler, eventHandler)
 	masterDataAdminHandler := adminhandlers.NewMasterDataAdminHandler(masterDataSync, startupState)
 	var purger adminhandlers.EdgeCachePurger
 	if edgePurger != nil {
@@ -137,6 +139,7 @@ func NewRouter(cfg config.Config, db *sql.DB, tokenVerifier auth.TokenVerifier, 
 		gachaHandler:           gachaHandler,
 		lookupHandler:          lookupHandler,
 		virtualLiveHandler:     virtualLiveHandler,
+		searchHandler:          searchHandler,
 		gitHubWebhookHandler:   gitHubWebhookHandler,
 		tokenVerifier:          tokenVerifier,
 		admin:                  admin,
@@ -250,6 +253,7 @@ type routeDeps struct {
 	gachaHandler           *gachahandlers.GachaHandler
 	lookupHandler          *lookuphandlers.LookupHandler
 	virtualLiveHandler     *virtuallivehandlers.VirtualLiveHandler
+	searchHandler          *searchhandlers.SearchHandler
 	gitHubWebhookHandler   *systemhandlers.GitHubWebhookHandler
 	tokenVerifier          auth.TokenVerifier
 	admin                  *adminHandlerBundle
@@ -264,7 +268,7 @@ type routeDeps struct {
 func registerRoleRoutes(deps *routeDeps, lifecycleCtx context.Context) {
 	// Public read/query workload.
 	if deps.role == config.AppRoleStandalone || deps.role == config.AppRoleServe {
-		registerPublicRoutes(deps.v1, deps.healthHandler, deps.versionsHandler, deps.cardHandler, deps.musicHandler, deps.eventHandler, deps.gameNewsHandler, deps.gachaHandler, deps.lookupHandler, deps.virtualLiveHandler)
+		registerPublicRoutes(deps.v1, deps.healthHandler, deps.versionsHandler, deps.cardHandler, deps.musicHandler, deps.eventHandler, deps.gameNewsHandler, deps.gachaHandler, deps.lookupHandler, deps.virtualLiveHandler, deps.searchHandler)
 		deps.v1.GET("/build-info", deps.buildInfoHandler.BuildInfo)
 	}
 

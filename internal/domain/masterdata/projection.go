@@ -44,10 +44,12 @@ var entityProjections = map[string][]string{
 		"costume3dRarity", "type", "costume3dType", "assetbundleName", "publishedAt",
 		"archivePublishedAt", "archiveDisplayType",
 	},
-	// The event window CurrentEvent compares; the events list does not use it yet.
+	// The event window CurrentEvent compares, and the start time the events
+	// list hides spoilers by.
 	"events": {"id", "startAt", "closedAt"},
 	"gachas": {"id", "gachaType", "name", "assetbundleName", "startAt", "endAt"},
-	// What MySekai music records show of their music and hide as spoilers.
+	// What MySekai music records show of their music and hide as spoilers, and
+	// the publish time the music list hides spoilers by.
 	"musics":           {"id", "title", "assetbundleName", "publishedAt"},
 	"musicsoundtracks": {"id", "seq", "title", "musicSoundTrackCategoryId", "assetbundleName", "assetbundleFileName"},
 	// What the music list's masterLevel and appendLevel sorts read.
@@ -79,28 +81,97 @@ var entityProjections = map[string][]string{
 	},
 }
 
-// ProjectionFields returns the fields entity's list projection keeps, or nil
-// when the entity has no projection.
-func ProjectionFields(entity string) []string {
-	return entityProjections[normalizeEntity(entity)]
+// searchProjectionSuffix turns an entity name into the name of its search
+// projection, stored and loaded like a list projection.
+const searchProjectionSuffix = "#search"
+
+// searchProjections lists, per entity, the fields its search projection
+// keeps: the ID, the names search matches, the time it orders by, and the
+// spoiler times the list projection holds for it. Search reads every
+// region's search projection, so it is kept far smaller than the list
+// projection.
+var searchProjections = map[string][]string{
+	"cards":  {"id", "prefix", "releaseAt", "releastAt", "publishedAt", "startAt"},
+	"events": {"id", "name", "startAt"},
+	"musics": {"id", "title", "pronunciation", "publishedAt"},
 }
 
-// ProjectionVersion identifies entity's projection definition. Storage records
-// it next to the projection; a mismatch means the projection must be rebuilt.
-// Entities without a projection have an empty version.
-func ProjectionVersion(entity string) string {
-	fields := ProjectionFields(entity)
+// SearchProjection returns the name of entity's search projection, or "" when
+// the entity has none.
+func SearchProjection(entity string) string {
+	entity = normalizeEntity(entity)
+	if _, ok := searchProjections[entity]; !ok {
+		return ""
+	}
+	return entity + searchProjectionSuffix
+}
+
+// ProjectionEntity returns the entity a projection is built from: the entity
+// itself for its list projection, the base entity for its search projection.
+func ProjectionEntity(projection string) string {
+	return strings.TrimSuffix(normalizeEntity(projection), searchProjectionSuffix)
+}
+
+// EntityProjections returns the projections sync builds for entity: its list
+// projection, then its search projection.
+func EntityProjections(entity string) []string {
+	entity = normalizeEntity(entity)
+	names := make([]string, 0, 2)
+	if len(entityProjections[entity]) > 0 {
+		names = append(names, entity)
+	}
+	if name := SearchProjection(entity); name != "" {
+		names = append(names, name)
+	}
+	return names
+}
+
+// ProjectionFields returns the fields a projection keeps, named by its entity
+// for the list projection or by SearchProjection, or nil when there is no
+// such projection.
+func ProjectionFields(projection string) []string {
+	projection = normalizeEntity(projection)
+	if entity, ok := strings.CutSuffix(projection, searchProjectionSuffix); ok {
+		return searchProjections[entity]
+	}
+	return entityProjections[projection]
+}
+
+// ProjectionVersion identifies a projection's definition. Storage records it
+// next to the projection; a mismatch means the projection must be rebuilt.
+// A name without a projection has an empty version.
+func ProjectionVersion(projection string) string {
+	fields := ProjectionFields(projection)
 	if len(fields) == 0 {
 		return ""
 	}
 	return projectionLayoutVersion + ":" + strings.Join(fields, ",")
 }
 
-// ProjectedEntities returns the entities that define a list projection.
+// EntityProjectionVersion identifies the definitions of every projection of
+// entity (EntityProjections). Storage records it with the entity; a mismatch
+// means its projections must be rebuilt. For an entity with only a list
+// projection it is that projection's version.
+func EntityProjectionVersion(entity string) string {
+	names := EntityProjections(entity)
+	versions := make([]string, len(names))
+	for position, name := range names {
+		versions[position] = ProjectionVersion(name)
+	}
+	return strings.Join(versions, "|")
+}
+
+// ProjectedEntities returns the entities that define a list or search
+// projection.
 func ProjectedEntities() []string {
 	entities := make([]string, 0, len(entityProjections))
 	for entity := range entityProjections {
 		entities = append(entities, entity)
+	}
+	for entity := range searchProjections {
+		if _, listed := entityProjections[entity]; !listed {
+			entities = append(entities, entity)
+		}
 	}
 	sort.Strings(entities)
 	return entities
@@ -204,10 +275,10 @@ type ProjectionBuilder struct {
 	values map[string][]any
 }
 
-// NewProjectionBuilder returns a builder for entity's projection, or nil when
-// the entity has none.
-func NewProjectionBuilder(entity string) *ProjectionBuilder {
-	fields := ProjectionFields(entity)
+// NewProjectionBuilder returns a builder for a projection, named as
+// ProjectionFields takes it, or nil when there is no such projection.
+func NewProjectionBuilder(projection string) *ProjectionBuilder {
+	fields := ProjectionFields(projection)
 	if len(fields) == 0 {
 		return nil
 	}
@@ -344,10 +415,11 @@ func DecodeProjection(body []byte) (*Projection, error) {
 	return &projection, nil
 }
 
-// BuildProjection builds entity's projection from records stored under keys,
-// for callers that already hold the records.
-func BuildProjection(entity string, keys []string, records []map[string]any) *Projection {
-	builder := NewProjectionBuilder(entity)
+// BuildProjection builds a projection (named as ProjectionFields takes it)
+// from its entity's records stored under keys, for callers that already hold
+// the records.
+func BuildProjection(projection string, keys []string, records []map[string]any) *Projection {
+	builder := NewProjectionBuilder(projection)
 	if builder == nil {
 		return &Projection{Keys: []string{}, Columns: map[string]*ProjectionColumn{}}
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/errgroup"
 
 	"sekai-master-api/internal/logging"
 	"sekai-master-api/internal/transport/http/handlers/shared"
@@ -788,12 +789,7 @@ func (handler *CardHandler) List(c *gin.Context) {
 			shared.SortResponseItems(records, sortOptions.Field, sortOptions.Descending)
 		}
 		pagedRecords, pagination := shared.PaginateItems(records, page, pageSize)
-		rarities, err := handler.loadCardRarities(c.Request.Context(), region)
-		if err != nil {
-			response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to enrich cards")
-			return
-		}
-		items, err := handler.buildCardBases(c.Request.Context(), region, pagedRecords, rarities)
+		items, err := handler.BuildListItems(c.Request.Context(), region, pagedRecords)
 		if err != nil {
 			response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to enrich cards")
 			return
@@ -811,12 +807,7 @@ func (handler *CardHandler) List(c *gin.Context) {
 		return
 	}
 
-	rarities, err := handler.loadCardRarities(c.Request.Context(), region)
-	if err != nil {
-		response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to enrich cards")
-		return
-	}
-	items, err := handler.buildCardBases(c.Request.Context(), region, records, rarities)
+	items, err := handler.BuildListItems(c.Request.Context(), region, records)
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to enrich cards")
 		return
@@ -1132,17 +1123,29 @@ func setContains(set map[string]struct{}, value string) bool {
 	return ok
 }
 
-// buildCardBases builds the list items of records, reading their card
-// supplies, skills, and characters with one batched read per entity.
-func (handler *CardHandler) buildCardBases(ctx context.Context, region string, records []map[string]any, rarities []map[string]any) ([]map[string]any, error) {
+// BuildListItems builds the card list items of records, card records or rows
+// of region's cards list projection, as the card list returns them. It reads
+// the card rarities and, with one batched read per entity, the cards'
+// supplies, skills, and characters, all at once.
+func (handler *CardHandler) BuildListItems(ctx context.Context, region string, records []map[string]any) ([]map[string]any, error) {
 	ids := map[string][]string{}
 	for _, record := range records {
 		ids["cardsupplies"] = append(ids["cardsupplies"], shared.NormalizeAnyID(record["cardSupplyId"]))
 		ids["skills"] = append(ids["skills"], shared.NormalizeAnyID(record["skillId"]))
 		ids["gamecharacters"] = append(ids["gamecharacters"], shared.NormalizeAnyID(record["characterId"]))
 	}
-	related, err := shared.PrefetchRecords(ctx, handler.masterDataSync, region, ids)
-	if err != nil {
+	var rarities []map[string]any
+	var related *shared.PrefetchedRecords
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.Go(func() (err error) {
+		rarities, err = handler.loadCardRarities(groupCtx, region)
+		return err
+	})
+	group.Go(func() (err error) {
+		related, err = shared.PrefetchRecords(groupCtx, handler.masterDataSync, region, ids)
+		return err
+	})
+	if err := group.Wait(); err != nil {
 		return nil, err
 	}
 

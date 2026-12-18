@@ -5552,6 +5552,89 @@ const docTemplate = `{
                 }
             }
         },
+        "/search/{region}": {
+            "get": {
+                "description": "Matches q (case-insensitive substring) against music titles and pronunciations, card prefixes, and event names in every successfully synced region, and returns the region's own records with a matching ID, newest first, as the items of each kind's list.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "search"
+                ],
+                "summary": "Search musics, cards, and events across languages",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Region",
+                        "name": "region",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Search text, at most 100 characters",
+                        "name": "q",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "musics",
+                            "cards",
+                            "events"
+                        ],
+                        "type": "string",
+                        "description": "Only this kind",
+                        "name": "type",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page number of each kind",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page size of each kind (default 5, max 100)",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Include spoiler content",
+                        "name": "spoiler",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/shared.SearchResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/shared.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/shared.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/shared.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/specialStories/{region}/list": {
             "get": {
                 "produces": [
@@ -10592,6 +10675,20 @@ const docTemplate = `{
                 },
                 "sentence": {
                     "type": "string"
+                }
+            }
+        },
+        "shared.SearchResponse": {
+            "type": "object",
+            "properties": {
+                "cards": {
+                    "$ref": "#/definitions/shared.CardListResponse"
+                },
+                "events": {
+                    "$ref": "#/definitions/shared.EventListResponse"
+                },
+                "musics": {
+                    "$ref": "#/definitions/shared.MusicListResponse"
                 }
             }
         },

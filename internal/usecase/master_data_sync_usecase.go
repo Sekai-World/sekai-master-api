@@ -2303,9 +2303,11 @@ func (usecase *MasterDataSyncUsecase) ListKeysByIndex(ctx context.Context, regio
 	return results, nil
 }
 
-// LoadProjection returns entity's list projection: the fields list endpoints
-// filter, sort, and return, for every record, by column. A cache without
-// projections has one built from its records, which only test doubles rely on.
+// LoadProjection returns a projection, for every record, by column: an
+// entity's list projection (the fields list endpoints filter, sort, and
+// return), named by the entity, or its search projection, named by
+// masterdata.SearchProjection. A cache without projections has one built from
+// its records, which only test doubles rely on.
 func (usecase *MasterDataSyncUsecase) LoadProjection(ctx context.Context, region string, entity string) (*masterdata.Projection, error) {
 	ctx, span := tracing.StartSpan(ctx, "master_data.load_projection", attribute.String("region", strings.ToLower(strings.TrimSpace(region))), attribute.String("entity", strings.ToLower(strings.TrimSpace(entity))))
 	var err error
@@ -2323,7 +2325,7 @@ func (usecase *MasterDataSyncUsecase) LoadProjection(ctx context.Context, region
 	}
 
 	var records []map[string]any
-	records, err = usecase.cache.ListAll(ctx, region, entity)
+	records, err = usecase.cache.ListAll(ctx, region, masterdata.ProjectionEntity(entity))
 	if err != nil {
 		return nil, err
 	}

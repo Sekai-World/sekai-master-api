@@ -90,6 +90,7 @@ func TestEdgeCacheCrossRegionRoutes(t *testing.T) {
 		"/api/v1/events/:region/:id/musics",
 		"/api/v1/events/:region/:id/rewards",
 		"/api/v1/musics/:region/list",
+		"/api/v1/search/:region",
 		"/api/v1/versions",
 	}
 	var got []string

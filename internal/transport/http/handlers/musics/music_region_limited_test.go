@@ -293,9 +293,11 @@ func TestMusicListItemsCarryAvailableRegionsAndRegionLimited(t *testing.T) {
 			if call.entity != "musics" || !reflect.DeepEqual(call.regions, []string{"en", "jp", "kr", "tw"}) || !reflect.DeepEqual(call.keys, []string{"1", "3", "2", "5"}) {
 				t.Fatalf("unexpected existence lookup %+v", call)
 			}
+			// Only the requested region's page musics are read; other regions'
+			// availability comes from the one existence lookup.
 			for _, getByID := range cache.getByIDCalls {
-				if getByID.entity == "musics" {
-					t.Fatalf("expected no per-music GetByID, got %+v", getByID)
+				if getByID.entity == "musics" && getByID.region != "en" {
+					t.Fatalf("expected no per-music GetByID in other regions, got %+v", getByID)
 				}
 			}
 		})

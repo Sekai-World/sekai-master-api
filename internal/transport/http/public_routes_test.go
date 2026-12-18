@@ -24,11 +24,11 @@ func TestCachedRoutesAreClassifiedAndKeyedAcrossRegions(t *testing.T) {
 		if !ok || !policy.Cacheable() {
 			t.Errorf("cached route %s is not an edge-cacheable route", route)
 		}
-		if !strings.Contains(route, "/:region/") {
+		if !strings.Contains(route+"/", "/:region/") {
 			t.Errorf("cached route %s has no :region parameter", route)
 		}
 	}
-	want := []string{"/api/v1/events/:region/:id/detail", "/api/v1/musics/:region/list"}
+	want := []string{"/api/v1/events/:region/:id/detail", "/api/v1/musics/:region/list", "/api/v1/search/:region"}
 	if got := crossRegionCachedRoutes(); !slices.Equal(got, want) {
 		t.Fatalf("cross-region cached routes = %v, want %v", got, want)
 	}
@@ -66,6 +66,7 @@ func TestNewlyCachedRoutesRoundTripMissThenHit(t *testing.T) {
 		"/api/v1/honors/jp/list",
 		"/api/v1/eventStories/jp/list",
 		"/api/v1/musics/jp/list",
+		"/api/v1/search/jp?q=song",
 	} {
 		miss := serve(router, http.MethodGet, path)
 		hit := serve(router, http.MethodGet, path)

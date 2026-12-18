@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/errgroup"
 
 	"sekai-master-api/internal/domain/masterdata"
 	"sekai-master-api/internal/transport/http/cachehint"
@@ -325,6 +326,10 @@ func (handler *EventHandler) List(c *gin.Context) {
 		return
 	}
 
+	if !includeSpoilers && !filterOptions.Enabled && !sortOptions.Enabled {
+		handler.listPublishedEvents(c, region, page, pageSize)
+		return
+	}
 	if !includeSpoilers || filterOptions.Enabled || sortOptions.Enabled {
 		handler.listAllEvents(c, region, page, pageSize, filterOptions, sortOptions, includeSpoilers)
 		return
@@ -355,6 +360,26 @@ func (handler *EventHandler) List(c *gin.Context) {
 			"total_pages": totalPages,
 			"has_next":    page < totalPages,
 		},
+	})
+}
+
+// listPublishedEvents answers an unfiltered, unsorted list request that hides
+// spoilers, reading only the page's events.
+func (handler *EventHandler) listPublishedEvents(c *gin.Context, region string, page int, pageSize int) {
+	ctx := c.Request.Context()
+	records, pagination, err := shared.PublishedRecordsPage(ctx, handler.masterDataSync, region, "events", page, pageSize)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
+		return
+	}
+	items, err := handler.buildEventPage(ctx, region, records, nil)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
+		return
+	}
+	response.JSON(c, http.StatusOK, gin.H{
+		"items":      items,
+		"pagination": pagination,
 	})
 }
 
@@ -428,6 +453,12 @@ func (handler *EventHandler) filterEventsByDeckBonusAttr(ctx context.Context, re
 		}
 	}
 	return filtered, nil
+}
+
+// BuildListItems builds the event list items of records, full event records
+// of region, exactly as the event list returns them.
+func (handler *EventHandler) BuildListItems(ctx context.Context, region string, records []map[string]any) ([]map[string]any, error) {
+	return handler.buildEventPage(ctx, region, records, nil)
 }
 
 // buildEventPage builds the list items of records, reading their units
@@ -1414,9 +1445,13 @@ func buildCurrentEventBase(record map[string]any) map[string]any {
 }
 
 func (handler *EventHandler) buildEventList(ctx context.Context, region string, lookup eventUnitLookup, records []map[string]any) ([]map[string]any, error) {
+	bannerUnits, err := handler.prefetchBannerGameCharacterUnits(ctx, region, lookup, records)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]map[string]any, 0, len(records))
 	for _, record := range records {
-		item, err := handler.buildEventListItem(ctx, region, record, lookup)
+		item, err := handler.buildEventListItem(ctx, region, record, lookup, bannerUnits)
 		if err != nil {
 			return nil, err
 		}
@@ -1426,7 +1461,26 @@ func (handler *EventHandler) buildEventList(ctx context.Context, region string, 
 	return items, nil
 }
 
-func (handler *EventHandler) buildEventListItem(ctx context.Context, region string, record map[string]any, lookup eventUnitLookup) (map[string]any, error) {
+// prefetchBannerGameCharacterUnits reads the banner character units of the
+// records' stories with one batched read.
+func (handler *EventHandler) prefetchBannerGameCharacterUnits(ctx context.Context, region string, lookup eventUnitLookup, records []map[string]any) (*shared.PrefetchedRecords, error) {
+	if handler == nil || handler.masterDataSync == nil {
+		return nil, nil
+	}
+	unitIDs := make([]string, 0, len(records))
+	for _, record := range records {
+		eventStory := lookup.findEventStory(shared.NormalizeAnyID(record["id"]))
+		if eventStory != nil {
+			unitIDs = append(unitIDs, shared.NormalizeAnyID(eventStory["bannerGameCharacterUnitId"]))
+		}
+	}
+	return shared.PrefetchRecords(ctx, handler.masterDataSync, region, map[string][]string{"gamecharacterunits": unitIDs})
+}
+
+// buildEventListItem builds a list item, reading the banner character unit
+// through bannerUnits. The item carries only the unit's gameCharacterId, so
+// the character itself is not read.
+func (handler *EventHandler) buildEventListItem(ctx context.Context, region string, record map[string]any, lookup eventUnitLookup, bannerUnits *shared.PrefetchedRecords) (map[string]any, error) {
 	result := shared.PickFields(record, []string{
 		"id",
 		"name",
@@ -1445,11 +1499,18 @@ func (handler *EventHandler) buildEventListItem(ctx context.Context, region stri
 	if unit := handler.resolveEventUnitCode(record, eventStory, lookup); unit != "" {
 		result["unit"] = unit
 	}
-	bannerGameCharacter, err := handler.resolveBannerGameCharacter(ctx, region, eventStory)
+	if eventStory == nil {
+		return result, nil
+	}
+	bannerGameCharacterUnitID := shared.NormalizeAnyID(eventStory["bannerGameCharacterUnitId"])
+	if bannerGameCharacterUnitID == "" {
+		return result, nil
+	}
+	bannerUnit, found, err := bannerUnits.Lookup(ctx, region, "gamecharacterunits", bannerGameCharacterUnitID)
 	if err != nil {
 		return nil, err
 	}
-	if bannerGameCharacterID := bannerGameCharacter["gameCharacterId"]; bannerGameCharacterID != nil {
+	if bannerGameCharacterID := bannerUnit["gameCharacterId"]; found && bannerGameCharacterID != nil {
 		result["bannerGameCharacterId"] = bannerGameCharacterID
 	}
 
@@ -1538,14 +1599,20 @@ func (handler *EventHandler) loadEventUnitLookup(ctx context.Context, region str
 			eventLookups = append(eventLookups, []any{eventID})
 		}
 	}
-	storyLookups, err := handler.loadEventStories(ctx, region, eventLookups, &lookup)
-	if err != nil {
-		return eventUnitLookup{}, err
-	}
-	if err := handler.loadEventStoryUnits(ctx, region, storyLookups, &lookup); err != nil {
-		return eventUnitLookup{}, err
-	}
-	if err := handler.loadUnitProfiles(ctx, region, &lookup); err != nil {
+	// The unit profiles do not depend on the stories, so they are read
+	// while the stories and their units are.
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		storyLookups, err := handler.loadEventStories(groupCtx, region, eventLookups, &lookup)
+		if err != nil {
+			return err
+		}
+		return handler.loadEventStoryUnits(groupCtx, region, storyLookups, &lookup)
+	})
+	group.Go(func() error {
+		return handler.loadUnitProfiles(groupCtx, region, &lookup)
+	})
+	if err := group.Wait(); err != nil {
 		return eventUnitLookup{}, err
 	}
 	return lookup, nil
