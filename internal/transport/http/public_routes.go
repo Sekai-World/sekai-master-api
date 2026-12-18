@@ -12,6 +12,7 @@ import (
 	gamenewshandlers "sekai-master-api/internal/transport/http/handlers/gamenews"
 	lookuphandlers "sekai-master-api/internal/transport/http/handlers/lookups"
 	musichandlers "sekai-master-api/internal/transport/http/handlers/musics"
+	searchhandlers "sekai-master-api/internal/transport/http/handlers/search"
 	systemhandlers "sekai-master-api/internal/transport/http/handlers/system"
 	virtuallivehandlers "sekai-master-api/internal/transport/http/handlers/virtuallives"
 )
@@ -53,6 +54,7 @@ var cachedRoutes = []string{
 	"/api/v1/cards/:region/:id/detail",
 	"/api/v1/musics/:region/list",
 	"/api/v1/musics/:region/:id/detail",
+	"/api/v1/search/:region",
 }
 
 // crossRegionCachedRoutes are the cachedRoutes that edgeCacheRoutes marks
@@ -83,8 +85,9 @@ func crossRegionCachedRoutes() []string {
 // Headers"): every availability route and /versions (all regions), the music
 // list (availableRegions, and JP decides regionLimited), the event detail
 // (availableRegions on the event and its musics, and reward boxes that fall
-// back to JP), event musics (availableRegions), and event rewards (reward
-// boxes that fall back to JP).
+// back to JP), event musics (availableRegions), event rewards (reward
+// boxes that fall back to JP), and search (names in every region, and music
+// items' availableRegions).
 var edgeCacheRoutes = edgeCacheRouteTable([]edgeCacheRouteGroup{
 	// Never: /health reports this pod's database and startup state;
 	// /build-info identifies the serving build, so a rollout must show at once.
@@ -105,6 +108,7 @@ var edgeCacheRoutes = edgeCacheRouteTable([]edgeCacheRouteGroup{
 		/events/:region/:id/detail
 		/events/:region/:id/musics
 		/events/:region/:id/rewards
+		/search/:region
 		/gachas/regions/:id/availability
 		/virtualLives/regions/:id/availability
 	`},
@@ -230,6 +234,7 @@ func registerPublicRoutes(
 	gachaHandler *gachahandlers.GachaHandler,
 	lookupHandler *lookuphandlers.LookupHandler,
 	virtualLiveHandler *virtuallivehandlers.VirtualLiveHandler,
+	searchHandler *searchhandlers.SearchHandler,
 ) {
 	v1.GET("/health", healthHandler.Check)
 	v1.GET("/versions", versionsHandler.AllRegions)
@@ -325,4 +330,5 @@ func registerPublicRoutes(
 	v1.GET("/virtualLives/:region/:id/schedules", virtualLiveHandler.SchedulesByID)
 	v1.GET("/virtualLives/:region/:id/setlists", virtualLiveHandler.SetlistsByID)
 	v1.GET("/virtualLives/:region/:id", virtualLiveHandler.ByID)
+	v1.GET("/search/:region", searchHandler.Search)
 }

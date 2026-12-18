@@ -908,6 +908,15 @@ type EventListResponse struct {
 	Pagination PaginationResponse      `json:"pagination"`
 }
 
+// SearchResponse is the cross-language search answer: one page of each
+// requested kind, with the items of that kind's list. Without `type` every
+// kind is present; with it, only that kind.
+type SearchResponse struct {
+	Musics *MusicListResponse `json:"musics,omitempty"`
+	Cards  *CardListResponse  `json:"cards,omitempty"`
+	Events *EventListResponse `json:"events,omitempty"`
+}
+
 type GameNewsItemResponse struct {
 	ID                    any    `json:"id,omitempty"`
 	Seq                   any    `json:"seq,omitempty"`

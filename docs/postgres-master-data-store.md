@@ -494,8 +494,9 @@ A response cache in the public read routes of `serve` and `standalone`:
     kept in order.
 
   A route that `edgeCacheRoutes` marks `AcrossRegions` reads other regions:
-  the music list (`availableRegions`, and JP decides `regionLimited`) and the
-  event detail (`availableRegions`, and reward boxes that fall back to JP).
+  the music list (`availableRegions`, and JP decides `regionLimited`), the
+  event detail (`availableRegions`, and reward boxes that fall back to JP), and
+  search (names in every successfully synced region).
   The cache derives its cross-region set from that marking
   (`crossRegionCachedRoutes`), so there is one list. Such a route is keyed by
   every region's revision instead (`AllRegionsCacheRevision`), from the same

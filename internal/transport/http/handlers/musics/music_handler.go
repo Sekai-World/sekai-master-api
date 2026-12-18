@@ -933,6 +933,13 @@ func musicValueContains(value any, query string) bool {
 	}
 }
 
+// BuildListItems builds the music list items of records, full music records
+// of region, exactly as the music list returns them. syncedRegions are the
+// successfully synced regions (SuccessfulSyncRegions).
+func (handler *MusicHandler) BuildListItems(ctx context.Context, region string, syncedRegions []string, records []map[string]any, includeSpoilers bool) ([]map[string]any, error) {
+	return handler.buildMusicList(ctx, region, syncedRegions, nil, records, includeSpoilers)
+}
+
 // buildMusicList enriches a page of musics. availability, when the caller
 // already read it for these musics, is reused; otherwise it is read for the
 // page.

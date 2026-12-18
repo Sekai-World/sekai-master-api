@@ -430,6 +430,12 @@ func (handler *EventHandler) filterEventsByDeckBonusAttr(ctx context.Context, re
 	return filtered, nil
 }
 
+// BuildListItems builds the event list items of records, full event records
+// of region, exactly as the event list returns them.
+func (handler *EventHandler) BuildListItems(ctx context.Context, region string, records []map[string]any) ([]map[string]any, error) {
+	return handler.buildEventPage(ctx, region, records, nil)
+}
+
 // buildEventPage builds the list items of records, reading their units
 // unless lookup already holds them.
 func (handler *EventHandler) buildEventPage(ctx context.Context, region string, records []map[string]any, lookup *eventUnitLookup) ([]map[string]any, error) {

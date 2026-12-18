@@ -1,0 +1,342 @@
+package search
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/errgroup"
+
+	"sekai-master-api/internal/domain/masterdata"
+	cardhandlers "sekai-master-api/internal/transport/http/handlers/cards"
+	eventhandlers "sekai-master-api/internal/transport/http/handlers/events"
+	musichandlers "sekai-master-api/internal/transport/http/handlers/musics"
+	"sekai-master-api/internal/transport/http/handlers/shared"
+	"sekai-master-api/internal/transport/http/response"
+	"sekai-master-api/internal/usecase"
+)
+
+const (
+	maxSearchQueryRunes   = 100
+	defaultSearchPageSize = 5
+	maxSearchPageSize     = 100
+	// searchReadConcurrency bounds the store reads one search runs at once:
+	// up to five regions' projections for each of three kinds.
+	searchReadConcurrency = 6
+)
+
+// SearchHandler answers the cross-language search over musics, cards, and
+// events.
+type SearchHandler struct {
+	masterDataSync *usecase.MasterDataSyncUsecase
+	kinds          []searchKind
+}
+
+// searchKind is one kind of result: the entity, the list projection fields
+// its names are matched in, the field it is ordered by, and the list's own
+// item builder.
+type searchKind struct {
+	name       string
+	nameFields []string
+	orderField string
+	// fullRecords marks kinds whose list builder needs the full records,
+	// read for the page only; the others build from the projection rows.
+	fullRecords bool
+	build       func(ctx context.Context, region string, syncedRegions []string, records []map[string]any, includeSpoilers bool) ([]map[string]any, error)
+}
+
+func NewSearchHandler(masterDataSync *usecase.MasterDataSyncUsecase, musics *musichandlers.MusicHandler, cards *cardhandlers.CardHandler, events *eventhandlers.EventHandler) *SearchHandler {
+	return &SearchHandler{
+		masterDataSync: masterDataSync,
+		kinds: []searchKind{
+			{
+				name: "musics", nameFields: []string{"title", "pronunciation"}, orderField: "publishedAt", fullRecords: true,
+				build: musics.BuildListItems,
+			},
+			{
+				name: "cards", nameFields: []string{"prefix"}, orderField: "releaseAt",
+				build: func(ctx context.Context, region string, _ []string, records []map[string]any, _ bool) ([]map[string]any, error) {
+					return cards.BuildListItems(ctx, region, records)
+				},
+			},
+			{
+				name: "events", nameFields: []string{"name"}, orderField: "startAt", fullRecords: true,
+				build: func(ctx context.Context, region string, _ []string, records []map[string]any, _ bool) ([]map[string]any, error) {
+					return events.BuildListItems(ctx, region, records)
+				},
+			},
+		},
+	}
+}
+
+// Search godoc
+// @Summary Search musics, cards, and events across languages
+// @Description Matches q (case-insensitive substring) against music titles and pronunciations, card prefixes, and event names in every successfully synced region, and returns the region's own records with a matching ID, newest first, as the items of each kind's list.
+// @Tags search
+// @Produce json
+// @Param region path string true "Region"
+// @Param q query string true "Search text, at most 100 characters"
+// @Param type query string false "Only this kind" Enums(musics,cards,events)
+// @Param page query int false "Page number of each kind"
+// @Param page_size query int false "Page size of each kind (default 5, max 100)"
+// @Param spoiler query bool false "Include spoiler content"
+// @Success 200 {object} shared.SearchResponse
+// @Failure 400 {object} shared.ErrorResponse
+// @Failure 503 {object} shared.ErrorResponse
+// @Failure 500 {object} shared.ErrorResponse
+// @Router /search/{region} [get]
+func (handler *SearchHandler) Search(c *gin.Context) {
+	if handler.masterDataSync == nil {
+		response.Error(c, http.StatusServiceUnavailable, "MASTER_DATA_DISABLED", "master data service is not ready")
+		return
+	}
+
+	region := strings.ToLower(strings.TrimSpace(c.Param("region")))
+	if region == "" {
+		response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "region is required")
+		return
+	}
+	query, ok := parseSearchQuery(c)
+	if !ok {
+		return
+	}
+	kinds, ok := handler.parseSearchKinds(c)
+	if !ok {
+		return
+	}
+	page, pageSize, ok := parseSearchPage(c)
+	if !ok {
+		return
+	}
+	includeSpoilers, ok := shared.ParseSpoilerOption(c)
+	if !ok {
+		return
+	}
+
+	ctx := c.Request.Context()
+	syncedRegions, ok := handler.ensureReady(c, region, kinds)
+	if !ok {
+		return
+	}
+	projections, err := handler.loadProjections(ctx, matchRegions(region, syncedRegions), kinds)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "SEARCH_QUERY_ERROR", "failed to search")
+		return
+	}
+
+	results := make([]gin.H, len(kinds))
+	group, groupCtx := errgroup.WithContext(ctx)
+	for position, kind := range kinds {
+		rows := matchingRows(projections[position], kind.nameFields, query)
+		if !includeSpoilers {
+			rows = shared.FilterSpoilerItemsContext(ctx, rows, time.Now().UTC())
+		}
+		sortNewestFirst(rows, kind.orderField)
+		pagedRows, pagination := shared.PaginateItems(rows, page, pageSize)
+		group.Go(func() error {
+			items, err := handler.buildItems(groupCtx, kind, region, syncedRegions, pagedRows, includeSpoilers)
+			if err != nil {
+				return err
+			}
+			results[position] = gin.H{"items": items, "pagination": pagination}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		response.Error(c, http.StatusInternalServerError, "SEARCH_QUERY_ERROR", "failed to search")
+		return
+	}
+
+	body := gin.H{}
+	for position, kind := range kinds {
+		body[kind.name] = results[position]
+	}
+	response.JSON(c, http.StatusOK, body)
+}
+
+func parseSearchQuery(c *gin.Context) (string, bool) {
+	raw := strings.TrimSpace(c.Query("q"))
+	if raw == "" {
+		response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "q is required")
+		return "", false
+	}
+	if utf8.RuneCountInString(raw) > maxSearchQueryRunes {
+		response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "q must be at most "+strconv.Itoa(maxSearchQueryRunes)+" characters")
+		return "", false
+	}
+	return shared.NormalizeComparableText(raw), true
+}
+
+func (handler *SearchHandler) parseSearchKinds(c *gin.Context) ([]searchKind, bool) {
+	raw := strings.TrimSpace(c.Query("type"))
+	if raw == "" {
+		return handler.kinds, true
+	}
+	for _, kind := range handler.kinds {
+		if kind.name == raw {
+			return []searchKind{kind}, true
+		}
+	}
+	response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "type must be one of musics, cards, events")
+	return nil, false
+}
+
+func parseSearchPage(c *gin.Context) (int, int, bool) {
+	page := 1
+	if raw := strings.TrimSpace(c.Query("page")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "page must be a positive integer")
+			return 0, 0, false
+		}
+		page = parsed
+	}
+	pageSize := defaultSearchPageSize
+	if raw := strings.TrimSpace(c.Query("page_size")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 || parsed > maxSearchPageSize {
+			response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "page_size must be an integer from 1 to "+strconv.Itoa(maxSearchPageSize))
+			return 0, 0, false
+		}
+		pageSize = parsed
+	}
+	return page, pageSize, true
+}
+
+// ensureReady checks, like each kind's list, that region is ready for every
+// requested kind, and returns the successfully synced regions. It writes the
+// error response and returns false otherwise.
+func (handler *SearchHandler) ensureReady(c *gin.Context, region string, kinds []searchKind) ([]string, bool) {
+	ready := make([]bool, len(kinds))
+	var syncedRegions []string
+	group, ctx := errgroup.WithContext(c.Request.Context())
+	group.Go(func() error {
+		var err error
+		syncedRegions, err = handler.masterDataSync.SuccessfulSyncRegions(ctx)
+		return err
+	})
+	for position, kind := range kinds {
+		group.Go(func() error {
+			var err error
+			ready[position], err = shared.RegionReadyForEntity(ctx, handler.masterDataSync, region, kind.name)
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		response.Error(c, http.StatusInternalServerError, "MASTER_DATA_STATUS_ERROR", "failed to check master data sync status")
+		return nil, false
+	}
+	if slices.Contains(ready, false) {
+		response.Error(c, http.StatusServiceUnavailable, "REGION_DATA_NOT_READY", "region data is updating or unavailable, please try again later")
+		return nil, false
+	}
+	return syncedRegions, true
+}
+
+// matchRegions returns the regions whose names a search matches: region and
+// every successfully synced region, region first.
+func matchRegions(region string, syncedRegions []string) []string {
+	regions := []string{region}
+	for _, synced := range syncedRegions {
+		if synced != region {
+			regions = append(regions, synced)
+		}
+	}
+	return regions
+}
+
+// loadProjections reads every kind's list projection of every region, a
+// bounded number at once. The result is indexed by kind, then by region in
+// the order of regions.
+func (handler *SearchHandler) loadProjections(ctx context.Context, regions []string, kinds []searchKind) ([][]*masterdata.Projection, error) {
+	projections := make([][]*masterdata.Projection, len(kinds))
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(searchReadConcurrency)
+	for kindPosition, kind := range kinds {
+		projections[kindPosition] = make([]*masterdata.Projection, len(regions))
+		for regionPosition, region := range regions {
+			group.Go(func() error {
+				projection, err := handler.masterDataSync.LoadProjection(groupCtx, region, kind.name)
+				projections[kindPosition][regionPosition] = projection
+				return err
+			})
+		}
+	}
+	return projections, group.Wait()
+}
+
+// matchingRows returns the rows of the first projection, region's own, whose
+// record ID has a name field containing query in any of projections.
+func matchingRows(projections []*masterdata.Projection, fields []string, query string) []map[string]any {
+	matched := map[string]struct{}{}
+	for _, projection := range projections {
+		for row, key := range projection.Keys {
+			if _, done := matched[key]; done {
+				continue
+			}
+			for _, field := range fields {
+				if value, ok := projection.Value(field, row); ok && strings.Contains(shared.NormalizeComparableText(value), query) {
+					matched[key] = struct{}{}
+					break
+				}
+			}
+		}
+	}
+
+	own := projections[0]
+	rows := make([]map[string]any, 0, len(matched))
+	for row, key := range own.Keys {
+		if _, ok := matched[key]; ok {
+			rows = append(rows, own.Row(row))
+		}
+	}
+	return rows
+}
+
+// sortNewestFirst orders rows by field descending, rows without it last, and
+// ties by id descending.
+func sortNewestFirst(rows []map[string]any, field string) {
+	slices.SortStableFunc(rows, func(left, right map[string]any) int {
+		leftValue, leftOK := left[field]
+		rightValue, rightOK := right[field]
+		switch {
+		case leftOK && rightOK:
+			if comparison := shared.CompareSortableValues(rightValue, leftValue); comparison != 0 {
+				return comparison
+			}
+		case leftOK:
+			return -1
+		case rightOK:
+			return 1
+		}
+		return shared.CompareSortableValues(right["id"], left["id"])
+	})
+}
+
+// buildItems builds a page of kind's list items for region, reading the full
+// records of the page when the kind's builder needs them.
+func (handler *SearchHandler) buildItems(ctx context.Context, kind searchKind, region string, syncedRegions []string, rows []map[string]any, includeSpoilers bool) ([]map[string]any, error) {
+	records := rows
+	if kind.fullRecords && len(rows) > 0 {
+		ids := make([]string, len(rows))
+		for position, row := range rows {
+			ids[position] = masterdata.RecordID(row)
+		}
+		fetched, err := handler.masterDataSync.GetByIDs(ctx, region, kind.name, ids)
+		if err != nil {
+			return nil, err
+		}
+		records = make([]map[string]any, 0, len(fetched))
+		for _, record := range fetched {
+			if record != nil {
+				records = append(records, record)
+			}
+		}
+	}
+	return kind.build(ctx, region, syncedRegions, records, includeSpoilers)
+}

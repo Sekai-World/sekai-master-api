@@ -71,8 +71,27 @@ Swagger UI is available only in `development` and `test`:
 - `GET /api/v1/virtualLives/:region/:id/items`
 - `GET /api/v1/virtualLives/:region/:id/schedules`
 - `GET /api/v1/virtualLives/:region/:id/setlists`
+- `GET /api/v1/search/:region?q=<text>&type=musics|cards|events&page=1&page_size=5&spoiler=true`
 
 List endpoints hide spoiler content by default. Pass `spoiler=true` to include records with a future `releaseAt` or `startAt`.
+
+Search (`/search/:region`) finds musics, cards, and events by name in any
+language. `q` (required, trimmed, at most 100 characters) is a case-insensitive
+substring, normalized like the lists' `name` filters, of a music's `title` or
+`pronunciation`, a card's `prefix`, or an event's `name`. A record matches when
+its name matches in the region or in any successfully synced region under the
+same ID, so `search/tw?q=happy synthesizer` finds the TW record of the song EN
+calls that; an ID the region lacks is not returned, and regions that are not
+successfully synced are not matched. Without `type` the answer holds `musics`,
+`cards`, and `events`; `type` keeps one of them. Each holds `items`, the same
+items as that kind's list, and `pagination`; `page` and `page_size` (default
+5, 1 to 100) apply to each kind. Items are newest first (`publishedAt`,
+`releaseAt`, `startAt`, then `id`, descending), and spoilers are hidden as in
+the lists unless `spoiler=true`. The region must be ready for each requested
+kind (`503 REGION_DATA_NOT_READY` otherwise); other values return
+`400 INVALID_REQUEST`. Names are matched in the `musics`, `cards`, and `events`
+list projections of every region, read concurrently, and only the page's
+musics and events are read as records.
 
 Music detail `vocals` and the vocals endpoint's `items` add a required, nullable
 `name` to each character object in `characters` and existing `overrideCharas`.
@@ -230,7 +249,7 @@ of new data when an answer expires, so the short lifetimes stay.
 
 | Tier | Routes | Without purge: `max-age` / `stale-while-revalidate` | With purge: `max-age` / `stale-while-revalidate` |
 |---|---|---|---|
-| live | `versions`, `events`, `gachas`, `virtualLives`, `game-news`, `musics/:region/list`, and every `*/regions/:id/availability` route | 60 s / 3600 s | 86400 s (1 day) / 2592000 s (30 days) |
+| live | `versions`, `events`, `gachas`, `virtualLives`, `game-news`, `musics/:region/list`, `search`, and every `*/regions/:id/availability` route | 60 s / 3600 s | 86400 s (1 day) / 2592000 s (30 days) |
 | catalogue | every other data route | 300 s / 604800 s (7 days) | 604800 s (7 days) / 2592000 s (30 days) |
 | never | `health` (this pod's state), `build-info` (the serving build) | — | — |
 
@@ -263,8 +282,9 @@ marked `AcrossRegions` in the table: every availability route, `/versions`,
 `musics/:region/list` (`availableRegions`, and JP decides `regionLimited`),
 `events/:region/:id/detail` (`availableRegions` on the event and its musics,
 and reward boxes that fall back to JP), `events/:region/:id/musics`
-(`availableRegions`), and `events/:region/:id/rewards` (reward boxes that fall
-back to JP). They are in the live tier. Every purge after a sync includes
+(`availableRegions`), `events/:region/:id/rewards` (reward boxes that fall
+back to JP), and `search/:region` (names in every region, and music items'
+`availableRegions`). They are in the live tier. Every purge after a sync includes
 `region-all`, so another region's sync refreshes them too; without the purge
 they can lag by up to 60 s, plus one stale answer while the edge revalidates.
 

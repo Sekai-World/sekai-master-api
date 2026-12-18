@@ -2620,6 +2620,15 @@ definitions:
       sentence:
         type: string
     type: object
+  shared.SearchResponse:
+    properties:
+      cards:
+        $ref: '#/definitions/shared.CardListResponse'
+      events:
+        $ref: '#/definitions/shared.EventListResponse'
+      musics:
+        $ref: '#/definitions/shared.MusicListResponse'
+    type: object
   shared.SkillEffectDetailResponse:
     properties:
       activateEffectDuration:
@@ -7049,6 +7058,65 @@ paths:
       summary: List MySekai secret shop items by page
       tags:
       - mysekaiShops
+  /search/{region}:
+    get:
+      description: Matches q (case-insensitive substring) against music titles and
+        pronunciations, card prefixes, and event names in every successfully synced
+        region, and returns the region's own records with a matching ID, newest first,
+        as the items of each kind's list.
+      parameters:
+      - description: Region
+        in: path
+        name: region
+        required: true
+        type: string
+      - description: Search text, at most 100 characters
+        in: query
+        name: q
+        required: true
+        type: string
+      - description: Only this kind
+        enum:
+        - musics
+        - cards
+        - events
+        in: query
+        name: type
+        type: string
+      - description: Page number of each kind
+        in: query
+        name: page
+        type: integer
+      - description: Page size of each kind (default 5, max 100)
+        in: query
+        name: page_size
+        type: integer
+      - description: Include spoiler content
+        in: query
+        name: spoiler
+        type: boolean
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/shared.SearchResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/shared.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/shared.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/shared.ErrorResponse'
+      summary: Search musics, cards, and events across languages
+      tags:
+      - search
   /specialStories/{region}/list:
     get:
       parameters:

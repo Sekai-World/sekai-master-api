@@ -44,11 +44,13 @@ var entityProjections = map[string][]string{
 		"costume3dRarity", "type", "costume3dType", "assetbundleName", "publishedAt",
 		"archivePublishedAt", "archiveDisplayType",
 	},
-	// The event window CurrentEvent compares; the events list does not use it yet.
-	"events": {"id", "startAt", "closedAt"},
+	// The event window CurrentEvent compares, and the name, start, and spoiler
+	// time search matches, orders, and hides events by.
+	"events": {"id", "name", "startAt", "closedAt"},
 	"gachas": {"id", "gachaType", "name", "assetbundleName", "startAt", "endAt"},
-	// What MySekai music records show of their music and hide as spoilers.
-	"musics":           {"id", "title", "assetbundleName", "publishedAt"},
+	// What MySekai music records show of their music and hide as spoilers, and
+	// the names search matches.
+	"musics":           {"id", "title", "pronunciation", "assetbundleName", "publishedAt"},
 	"musicsoundtracks": {"id", "seq", "title", "musicSoundTrackCategoryId", "assetbundleName", "assetbundleFileName"},
 	// What the music list's masterLevel and appendLevel sorts read.
 	"musicdifficulties": {

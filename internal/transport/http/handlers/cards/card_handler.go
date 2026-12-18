@@ -1132,6 +1132,16 @@ func setContains(set map[string]struct{}, value string) bool {
 	return ok
 }
 
+// BuildListItems builds the card list items of records, rows of region's
+// cards list projection, exactly as the card list returns them.
+func (handler *CardHandler) BuildListItems(ctx context.Context, region string, records []map[string]any) ([]map[string]any, error) {
+	rarities, err := handler.loadCardRarities(ctx, region)
+	if err != nil {
+		return nil, err
+	}
+	return handler.buildCardBases(ctx, region, records, rarities)
+}
+
 // buildCardBases builds the list items of records, reading their card
 // supplies, skills, and characters with one batched read per entity.
 func (handler *CardHandler) buildCardBases(ctx context.Context, region string, records []map[string]any, rarities []map[string]any) ([]map[string]any, error) {
