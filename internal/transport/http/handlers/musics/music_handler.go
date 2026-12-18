@@ -285,8 +285,8 @@ func (handler *MusicHandler) List(c *gin.Context) {
 		response.Error(c, http.StatusInternalServerError, "MASTER_DATA_STATUS_ERROR", "failed to check master data sync status")
 		return
 	}
-	if filterOptions.UseRegionLimited && !slices.Contains(syncedRegions, musicRegionLimitedReferenceRegion) {
-		response.Error(c, http.StatusServiceUnavailable, "REGION_DATA_NOT_READY", "region data is updating or unavailable, please try again later")
+	query := &ListQuery{filters: filterOptions, sort: sortOptions}
+	if !query.regionsReady(c, syncedRegions) {
 		return
 	}
 
@@ -317,47 +317,12 @@ func (handler *MusicHandler) List(c *gin.Context) {
 		if !includeSpoilers {
 			records = shared.FilterSpoilerItemsContext(c.Request.Context(), records, time.Now().UTC())
 		}
-		if filterOptions.Enabled() {
-			records, err = handler.filterMusicRecords(c.Request.Context(), region, records, filterOptions)
-			if err != nil {
-				response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to filter musics")
-				return
-			}
-		}
-		// The region-limited filter reads availability for every remaining
-		// music once; the page's items reuse that read, so an item always
-		// agrees with the filter that kept it.
-		var availability *musicRegionAvailability
-		if filterOptions.UseRegionLimited {
-			loaded, err := handler.loadMusicRegionAvailability(c.Request.Context(), syncedRegions, musicRecordIDs(records))
-			if err != nil {
-				response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to filter musics")
-				return
-			}
-			if !loaded.referenceKnown() {
-				response.Error(c, http.StatusServiceUnavailable, "REGION_DATA_NOT_READY", "region data is updating or unavailable, please try again later")
-				return
-			}
-			availability = &loaded
-			records = filterRegionLimitedMusics(records, availability, filterOptions.RegionLimited)
-		}
-		if sortOptions.Enabled {
-			if !shared.ValidateSortField(c, sortOptions.Field, records, defaultSortableMusicFields) {
-				return
-			}
-			if difficulty, ok := musicLevelSortDifficulties[sortOptions.Field]; ok {
-				levels, err := handler.loadMusicDifficultyLevels(c.Request.Context(), region, difficulty)
-				if err != nil {
-					response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to sort musics")
-					return
-				}
-				sortMusicRecordsByLevel(records, levels, sortOptions.Descending)
-			} else {
-				shared.SortResponseItems(records, sortOptions.Field, sortOptions.Descending)
-			}
+		records, ok := handler.applyListQuery(c, query, region, syncedRegions, records)
+		if !ok {
+			return
 		}
 		pagedRecords, pagination := shared.PaginateItems(records, page, pageSize)
-		items, err := handler.buildMusicList(c.Request.Context(), region, syncedRegions, availability, pagedRecords, includeSpoilers)
+		items, err := handler.buildMusicList(c.Request.Context(), region, syncedRegions, query.availability, pagedRecords, includeSpoilers)
 		if err != nil {
 			response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to enrich musics")
 			return
@@ -397,6 +362,108 @@ func (handler *MusicHandler) List(c *gin.Context) {
 			"has_next":    hasNext,
 		},
 	})
+}
+
+// ListQuery is a music list request's filters and sort, as ParseListQuery
+// reads them.
+type ListQuery struct {
+	filters musicListFilterOptions
+	sort    shared.ListSortOptions
+	// availability holds the region availability the region-limited filter
+	// read, for the items it kept.
+	availability *musicRegionAvailability
+}
+
+// ListQueryParams are the music list's filter and sort query parameters,
+// without name.
+var ListQueryParams = []string{"category", "composer", "arranger", "lyricist", "tag", "playLevel", "play_level", "level", "hasAppend", "regionLimited", "sort_by", "sort_order"}
+
+// ParseListQuery reads the music list's filters and sort from c, as the list
+// does, and answers 400 on an invalid value.
+func ParseListQuery(c *gin.Context) (*ListQuery, bool) {
+	sortOptions, ok := shared.ParseListSortOptions(c)
+	if !ok {
+		return nil, false
+	}
+	filterOptions, ok := parseMusicListFilterOptions(c)
+	if !ok {
+		return nil, false
+	}
+	return &ListQuery{filters: filterOptions, sort: sortOptions}, true
+}
+
+// Sorted reports whether query sets sort_by.
+func (query *ListQuery) Sorted() bool {
+	return query.sort.Enabled
+}
+
+// regionsReady answers 503 when query filters by regionLimited and JP, its
+// reference region, is not among syncedRegions.
+func (query *ListQuery) regionsReady(c *gin.Context, syncedRegions []string) bool {
+	if query.filters.UseRegionLimited && !slices.Contains(syncedRegions, musicRegionLimitedReferenceRegion) {
+		response.Error(c, http.StatusServiceUnavailable, "REGION_DATA_NOT_READY", "region data is updating or unavailable, please try again later")
+		return false
+	}
+	return true
+}
+
+// ApplyListQuery filters and sorts records, full music records of region
+// without spoilers unless the request includes them, as the music list does
+// for query. It answers c with an error and returns false when it fails.
+func (handler *MusicHandler) ApplyListQuery(c *gin.Context, query *ListQuery, region string, syncedRegions []string, records []map[string]any) ([]map[string]any, bool) {
+	if !query.regionsReady(c, syncedRegions) {
+		return nil, false
+	}
+	return handler.applyListQuery(c, query, region, syncedRegions, records)
+}
+
+func (handler *MusicHandler) applyListQuery(c *gin.Context, query *ListQuery, region string, syncedRegions []string, records []map[string]any) ([]map[string]any, bool) {
+	var err error
+	if query.filters.Enabled() {
+		records, err = handler.filterMusicRecords(c.Request.Context(), region, records, query.filters)
+		if err != nil {
+			response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to filter musics")
+			return nil, false
+		}
+	}
+	// The region-limited filter reads availability for every remaining
+	// music once; the page's items reuse that read, so an item always
+	// agrees with the filter that kept it.
+	if query.filters.UseRegionLimited {
+		loaded, err := handler.loadMusicRegionAvailability(c.Request.Context(), syncedRegions, musicRecordIDs(records))
+		if err != nil {
+			response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to filter musics")
+			return nil, false
+		}
+		if !loaded.referenceKnown() {
+			response.Error(c, http.StatusServiceUnavailable, "REGION_DATA_NOT_READY", "region data is updating or unavailable, please try again later")
+			return nil, false
+		}
+		query.availability = &loaded
+		records = filterRegionLimitedMusics(records, query.availability, query.filters.RegionLimited)
+	}
+	if query.sort.Enabled {
+		if !shared.ValidateSortField(c, query.sort.Field, records, defaultSortableMusicFields) {
+			return nil, false
+		}
+		if difficulty, ok := musicLevelSortDifficulties[query.sort.Field]; ok {
+			levels, err := handler.loadMusicDifficultyLevels(c.Request.Context(), region, difficulty)
+			if err != nil {
+				response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to sort musics")
+				return nil, false
+			}
+			sortMusicRecordsByLevel(records, levels, query.sort.Descending)
+		} else {
+			shared.SortResponseItems(records, query.sort.Field, query.sort.Descending)
+		}
+	}
+	return records, true
+}
+
+// BuildQueriedListItems builds the music list items of records, a page of
+// what ApplyListQuery returned for query, as the music list does.
+func (handler *MusicHandler) BuildQueriedListItems(ctx context.Context, query *ListQuery, region string, syncedRegions []string, records []map[string]any, includeSpoilers bool) ([]map[string]any, error) {
+	return handler.buildMusicList(ctx, region, syncedRegions, query.availability, records, includeSpoilers)
 }
 
 type musicListFilterOptions struct {

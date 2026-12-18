@@ -7060,10 +7060,9 @@ paths:
       - mysekaiShops
   /search/{region}:
     get:
-      description: Matches q (case-insensitive substring) against music titles and
-        pronunciations, card prefixes, and event names in every successfully synced
-        region, and returns the region's own records with a matching ID, newest first,
-        as the items of each kind's list.
+      description: |-
+        Matches q (case-insensitive substring) against music titles and pronunciations, card prefixes, and event names in every successfully synced region, and returns the region's own records with a matching ID, newest first, as the items of each kind's list.
+        With type, the search also takes that kind's list filters and sort, with the list's names, values, and errors, except name (400; q is the search text) and the card list's type, which is cardType here. They need type (400 otherwise), and another kind's filter is a 400. sort_by orders as the list does; without it the order stays newest first.
       parameters:
       - description: Region
         in: path
@@ -7095,6 +7094,91 @@ paths:
         in: query
         name: spoiler
         type: boolean
+      - description: 'With type: the kind''s list sort field (see the list). Without
+          it, newest first'
+        in: query
+        name: sort_by
+        type: string
+      - description: 'With type: sort order (asc|desc)'
+        in: query
+        name: sort_order
+        type: string
+      - description: 'type=musics: comma-separated music categories'
+        in: query
+        name: category
+        type: string
+      - description: 'type=musics: comma-separated composer names'
+        in: query
+        name: composer
+        type: string
+      - description: 'type=musics: comma-separated arranger names'
+        in: query
+        name: arranger
+        type: string
+      - description: 'type=musics: comma-separated lyricist names'
+        in: query
+        name: lyricist
+        type: string
+      - description: 'type=musics: comma-separated music tags'
+        in: query
+        name: tag
+        type: string
+      - description: 'type=musics: difficulty playLevel, as on the music list. Aliases:
+          play_level, level'
+        in: query
+        name: playLevel
+        type: string
+      - description: 'type=musics: whether the music has an append difficulty'
+        in: query
+        name: hasAppend
+        type: boolean
+      - description: 'type=musics: whether the music is region-limited'
+        in: query
+        name: regionLimited
+        type: boolean
+      - description: 'type=cards: comma-separated character IDs'
+        in: query
+        name: character
+        type: string
+      - description: 'type=cards: comma-separated skill descriptionSpriteName values'
+        in: query
+        name: skill
+        type: string
+      - description: 'type=cards: the card list''s type filter, comma-separated card
+          supply IDs or card supply types'
+        in: query
+        name: cardType
+        type: string
+      - description: 'type=cards: comma-separated card rarity types'
+        in: query
+        name: rarity
+        type: string
+      - description: 'type=cards: comma-separated support units'
+        in: query
+        name: supportUnit
+        type: string
+      - description: 'type=cards: only cards that have another3dmvCutIns entries'
+        in: query
+        name: has3dmvCutIn
+        type: boolean
+      - description: 'type=cards: comma-separated character units; type=events: comma-separated
+          event units'
+        in: query
+        name: unit
+        type: string
+      - description: 'type=cards: comma-separated card attributes; type=events: comma-separated
+          deck bonus attributes'
+        in: query
+        name: attr
+        type: string
+      - description: 'type=events: comma-separated event IDs'
+        in: query
+        name: id
+        type: string
+      - description: 'type=events: comma-separated event types'
+        in: query
+        name: event_type
+        type: string
       produces:
       - application/json
       responses:

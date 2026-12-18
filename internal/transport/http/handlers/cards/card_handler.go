@@ -758,7 +758,7 @@ func (handler *CardHandler) List(c *gin.Context) {
 		return
 	}
 
-	filterOptions, ok := parseCardListFilterOptions(c)
+	filterOptions, ok := parseCardListFilterOptions(c, "type")
 	if !ok {
 		return
 	}
@@ -775,18 +775,9 @@ func (handler *CardHandler) List(c *gin.Context) {
 		if !includeSpoilers {
 			records = shared.FilterSpoilerItemsContext(c.Request.Context(), records, time.Now().UTC())
 		}
-		if filterOptions.Enabled() {
-			records, err = handler.filterCards(c.Request.Context(), region, records, filterOptions)
-			if err != nil {
-				response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to filter cards")
-				return
-			}
-		}
-		if sortOptions.Enabled {
-			if !shared.ValidateSortField(c, sortOptions.Field, records, sortableCardFields) {
-				return
-			}
-			shared.SortResponseItems(records, sortOptions.Field, sortOptions.Descending)
+		records, ok := handler.ApplyListQuery(c, &ListQuery{filters: filterOptions, sort: sortOptions}, region, records)
+		if !ok {
+			return
 		}
 		pagedRecords, pagination := shared.PaginateItems(records, page, pageSize)
 		items, err := handler.BuildListItems(c.Request.Context(), region, pagedRecords)
@@ -831,6 +822,63 @@ func (handler *CardHandler) List(c *gin.Context) {
 	})
 }
 
+// ListQuery is a card list request's filters and sort, as ParseListQuery
+// reads them.
+type ListQuery struct {
+	filters cardListFilterOptions
+	sort    shared.ListSortOptions
+}
+
+// SearchSupplyTypeParam is the card list's type filter (card supply IDs or
+// types) under the name search takes it, since search's own type picks the
+// kind.
+const SearchSupplyTypeParam = "cardType"
+
+// ListQueryParams are the card list's filter and sort query parameters as
+// search takes them: without name, and with type as SearchSupplyTypeParam.
+var ListQueryParams = []string{"unit", "character", "skill", SearchSupplyTypeParam, "attr", "rarity", "supportUnit", "has3dmvCutIn", "sort_by", "sort_order"}
+
+// ParseListQuery reads the card list's filters and sort from c, as the list
+// does, with the supply type filter under supplyTypeParam, and answers 400 on
+// an invalid value.
+func ParseListQuery(c *gin.Context, supplyTypeParam string) (*ListQuery, bool) {
+	sortOptions, ok := shared.ParseListSortOptions(c)
+	if !ok {
+		return nil, false
+	}
+	filterOptions, ok := parseCardListFilterOptions(c, supplyTypeParam)
+	if !ok {
+		return nil, false
+	}
+	return &ListQuery{filters: filterOptions, sort: sortOptions}, true
+}
+
+// Sorted reports whether query sets sort_by.
+func (query *ListQuery) Sorted() bool {
+	return query.sort.Enabled
+}
+
+// ApplyListQuery filters and sorts records, card records of region without
+// spoilers unless the request includes them, as the card list does for
+// query. It answers c with an error and returns false when it fails.
+func (handler *CardHandler) ApplyListQuery(c *gin.Context, query *ListQuery, region string, records []map[string]any) ([]map[string]any, bool) {
+	if query.filters.Enabled() {
+		var err error
+		records, err = handler.filterCards(c.Request.Context(), region, records, query.filters)
+		if err != nil {
+			response.Error(c, http.StatusInternalServerError, "CARD_QUERY_ERROR", "failed to filter cards")
+			return nil, false
+		}
+	}
+	if query.sort.Enabled {
+		if !shared.ValidateSortField(c, query.sort.Field, records, sortableCardFields) {
+			return nil, false
+		}
+		shared.SortResponseItems(records, query.sort.Field, query.sort.Descending)
+	}
+	return records, true
+}
+
 type cardListFilterOptions struct {
 	Names        map[string]struct{}
 	Units        map[string]struct{}
@@ -855,13 +903,15 @@ func (options cardListFilterOptions) Enabled() bool {
 		options.Has3dmvCutIn
 }
 
-func parseCardListFilterOptions(c *gin.Context) (cardListFilterOptions, bool) {
+// parseCardListFilterOptions reads the card list's filters from c, the supply
+// type filter from supplyTypeParam.
+func parseCardListFilterOptions(c *gin.Context, supplyTypeParam string) (cardListFilterOptions, bool) {
 	options := cardListFilterOptions{
 		Names:        parseCardListQuerySet(c, "name"),
 		Units:        parseCardListQuerySet(c, "unit"),
 		Characters:   parseCardListQuerySet(c, "character"),
 		Skills:       parseCardListQuerySet(c, "skill"),
-		Types:        parseCardListQuerySet(c, "type"),
+		Types:        parseCardListQuerySet(c, supplyTypeParam),
 		Attrs:        parseCardListQuerySet(c, "attr"),
 		Rarities:     parseCardListQuerySet(c, "rarity"),
 		SupportUnits: parseCardListQuerySet(c, "supportUnit"),
@@ -924,6 +974,27 @@ func (handler *CardHandler) loadCardListRecords(ctx context.Context, region stri
 		return nil, err
 	}
 	return projection.Rows(), nil
+}
+
+// ListRecordsByID returns the rows of region's cards list projection, the
+// records the card list filters and sorts, for ids, in the projection's
+// order. IDs without a card are left out.
+func (handler *CardHandler) ListRecordsByID(ctx context.Context, region string, ids []string) ([]map[string]any, error) {
+	projection, err := handler.masterDataSync.LoadProjection(ctx, region, "cards")
+	if err != nil {
+		return nil, err
+	}
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		wanted[id] = struct{}{}
+	}
+	records := make([]map[string]any, 0, len(ids))
+	for row, key := range projection.Keys {
+		if _, ok := wanted[key]; ok {
+			records = append(records, projection.Row(row))
+		}
+	}
+	return records, nil
 }
 
 func (handler *CardHandler) filterCards(ctx context.Context, region string, records []map[string]any, options cardListFilterOptions) ([]map[string]any, error) {

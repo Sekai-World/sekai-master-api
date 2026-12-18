@@ -5546,7 +5546,7 @@
         },
         "/search/{region}": {
             "get": {
-                "description": "Matches q (case-insensitive substring) against music titles and pronunciations, card prefixes, and event names in every successfully synced region, and returns the region's own records with a matching ID, newest first, as the items of each kind's list.",
+                "description": "Matches q (case-insensitive substring) against music titles and pronunciations, card prefixes, and event names in every successfully synced region, and returns the region's own records with a matching ID, newest first, as the items of each kind's list.\nWith type, the search also takes that kind's list filters and sort, with the list's names, values, and errors, except name (400; q is the search text) and the card list's type, which is cardType here. They need type (400 otherwise), and another kind's filter is a 400. sort_by orders as the list does; without it the order stays newest first.",
                 "produces": [
                     "application/json"
                 ],
@@ -5596,6 +5596,126 @@
                         "type": "boolean",
                         "description": "Include spoiler content",
                         "name": "spoiler",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "With type: the kind's list sort field (see the list). Without it, newest first",
+                        "name": "sort_by",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "With type: sort order (asc|desc)",
+                        "name": "sort_order",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=musics: comma-separated music categories",
+                        "name": "category",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=musics: comma-separated composer names",
+                        "name": "composer",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=musics: comma-separated arranger names",
+                        "name": "arranger",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=musics: comma-separated lyricist names",
+                        "name": "lyricist",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=musics: comma-separated music tags",
+                        "name": "tag",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=musics: difficulty playLevel, as on the music list. Aliases: play_level, level",
+                        "name": "playLevel",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "type=musics: whether the music has an append difficulty",
+                        "name": "hasAppend",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "type=musics: whether the music is region-limited",
+                        "name": "regionLimited",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=cards: comma-separated character IDs",
+                        "name": "character",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=cards: comma-separated skill descriptionSpriteName values",
+                        "name": "skill",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=cards: the card list's type filter, comma-separated card supply IDs or card supply types",
+                        "name": "cardType",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=cards: comma-separated card rarity types",
+                        "name": "rarity",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=cards: comma-separated support units",
+                        "name": "supportUnit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "type=cards: only cards that have another3dmvCutIns entries",
+                        "name": "has3dmvCutIn",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=cards: comma-separated character units; type=events: comma-separated event units",
+                        "name": "unit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=cards: comma-separated card attributes; type=events: comma-separated deck bonus attributes",
+                        "name": "attr",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=events: comma-separated event IDs",
+                        "name": "id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "type=events: comma-separated event types",
+                        "name": "event_type",
                         "in": "query"
                     }
                 ],
