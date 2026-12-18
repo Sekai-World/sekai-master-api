@@ -4,6 +4,8 @@ import (
 	"context"
 	"sort"
 	"sync"
+
+	"golang.org/x/sync/errgroup"
 )
 
 // RecordLookup reads one master-data record by entity and ID, like
@@ -39,8 +41,12 @@ func PrefetchRecords(ctx context.Context, reader BatchRecordReader, region strin
 	return prefetched, nil
 }
 
+// prefetchReadConcurrency bounds the entities one Add reads at once.
+const prefetchReadConcurrency = 4
+
 // Add reads more records into the prefetch, for lookups whose IDs are only
-// known after a first prefetch (for example a title's group).
+// known after a first prefetch (for example a title's group). Entities are
+// read concurrently, one GetByIDs each.
 func (prefetched *PrefetchedRecords) Add(ctx context.Context, idsByEntity map[string][]string) error {
 	if prefetched == nil || prefetched.reader == nil {
 		return nil
@@ -51,31 +57,41 @@ func (prefetched *PrefetchedRecords) Add(ctx context.Context, idsByEntity map[st
 	}
 	sort.Strings(entities)
 
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(prefetchReadConcurrency)
 	for _, entity := range entities {
 		ids := prefetched.missing(entity, idsByEntity[entity])
 		if len(ids) == 0 {
 			continue
 		}
-		records, err := prefetched.reader.GetByIDs(ctx, prefetched.region, entity, ids)
-		if err != nil {
-			return err
-		}
-		prefetched.mu.Lock()
-		byID := prefetched.records[entity]
-		if byID == nil {
-			byID = make(map[string]map[string]any, len(ids))
-			prefetched.records[entity] = byID
-		}
-		for position, id := range ids {
-			if position < len(records) {
-				byID[id] = records[position]
-			} else {
-				byID[id] = nil
+		group.Go(func() error {
+			records, err := prefetched.reader.GetByIDs(groupCtx, prefetched.region, entity, ids)
+			if err != nil {
+				return err
 			}
-		}
-		prefetched.mu.Unlock()
+			prefetched.store(entity, ids, records)
+			return nil
+		})
 	}
-	return nil
+	return group.Wait()
+}
+
+// store records the records read for ids, aligned with ids.
+func (prefetched *PrefetchedRecords) store(entity string, ids []string, records []map[string]any) {
+	prefetched.mu.Lock()
+	defer prefetched.mu.Unlock()
+	byID := prefetched.records[entity]
+	if byID == nil {
+		byID = make(map[string]map[string]any, len(ids))
+		prefetched.records[entity] = byID
+	}
+	for position, id := range ids {
+		if position < len(records) {
+			byID[id] = records[position]
+		} else {
+			byID[id] = nil
+		}
+	}
 }
 
 // missing returns the distinct, non-empty IDs not prefetched yet, sorted.

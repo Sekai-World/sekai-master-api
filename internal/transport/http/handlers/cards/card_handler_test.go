@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -19,6 +21,8 @@ import (
 )
 
 type fakeCardHandlerCache struct {
+	// mu guards the recorded calls: a page's related reads run concurrently.
+	mu           sync.Mutex
 	byID         map[string]map[string]map[string]map[string]any
 	listByEntity map[string][]map[string]any
 	listItems    []map[string]any
@@ -62,7 +66,9 @@ func (cache *fakeCardHandlerCache) StoreRegion(_ context.Context, _ string, _ ma
 }
 
 func (cache *fakeCardHandlerCache) GetByID(_ context.Context, region string, entity string, id string) (map[string]any, bool, error) {
+	cache.mu.Lock()
 	cache.getByIDCalls = append(cache.getByIDCalls, fakeCardGetByIDCall{region: region, entity: entity, id: id})
+	cache.mu.Unlock()
 	regionData, ok := cache.byID[region]
 	if !ok {
 		return nil, false, nil
@@ -190,10 +196,12 @@ func batchCardTestIDs(count int) string {
 }
 
 func (cache *fakeCardHandlerCache) ListAll(_ context.Context, _ string, entity string) ([]map[string]any, error) {
+	cache.mu.Lock()
 	if cache.listAllCalls == nil {
 		cache.listAllCalls = make(map[string]int)
 	}
 	cache.listAllCalls[entity]++
+	cache.mu.Unlock()
 	if cache.listByEntity != nil {
 		if entityItems, ok := cache.listByEntity[entity]; ok {
 			return copyCardTestItems(entityItems), nil
@@ -659,7 +667,9 @@ type batchingCardHandlerCache struct {
 }
 
 func (cache *batchingCardHandlerCache) GetByIDs(_ context.Context, region string, entity string, ids []string) ([]map[string]any, error) {
+	cache.mu.Lock()
 	cache.getByIDsCalls = append(cache.getByIDsCalls, entity+":"+strings.Join(ids, ","))
+	cache.mu.Unlock()
 	records := make([]map[string]any, len(ids))
 	for position, id := range ids {
 		records[position] = cache.byID[region][entity][id]
@@ -714,6 +724,8 @@ func TestCardListEndpointBatchesRelatedLookups(t *testing.T) {
 		}
 	}
 	want := []string{"cardsupplies:10", "gamecharacters:30,31", "skills:20"}
+	// The batches run concurrently, so their order is not fixed.
+	slices.Sort(cache.getByIDsCalls)
 	if !reflect.DeepEqual(cache.getByIDsCalls, want) {
 		t.Fatalf("expected one batch per related entity %v, got %v", want, cache.getByIDsCalls)
 	}

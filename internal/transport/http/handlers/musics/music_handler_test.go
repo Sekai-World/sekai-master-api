@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -19,6 +21,8 @@ import (
 )
 
 type fakeMusicHandlerCache struct {
+	// mu guards the recorded calls: a page's related reads run concurrently.
+	mu           sync.Mutex
 	byID         map[string]map[string]map[string]map[string]any
 	listItems    []map[string]any
 	listByEntity map[string][]map[string]any
@@ -82,32 +86,42 @@ func (cache *fakeMusicHandlerCache) StoreRegion(_ context.Context, _ string, _ m
 }
 
 func (cache *fakeMusicHandlerCache) GetByID(_ context.Context, region string, entity string, id string) (map[string]any, bool, error) {
+	cache.mu.Lock()
 	cache.getByIDCalls = append(cache.getByIDCalls, fakeMusicGetByIDCall{
 		region: region,
 		entity: entity,
 		id:     id,
 	})
-	regionData, ok := cache.byID[region]
-	if !ok {
-		return nil, false, nil
+	cache.mu.Unlock()
+	record := cache.record(region, entity, id)
+	return record, record != nil, nil
+}
+
+// record returns the record of entity with id, or nil. Like the store, the
+// musics ListAll answers can be read by ID too.
+func (cache *fakeMusicHandlerCache) record(region string, entity string, id string) map[string]any {
+	if record, ok := cache.byID[region][entity][id]; ok {
+		return record
 	}
-	entityData, ok := regionData[entity]
-	if !ok {
-		return nil, false, nil
+	if entity == "musics" {
+		musics, _ := cache.ListAll(context.Background(), region, entity)
+		for _, music := range musics {
+			if shared.NormalizeAnyID(music["id"]) == id {
+				return music
+			}
+		}
 	}
-	record, ok := entityData[id]
-	if !ok {
-		return nil, false, nil
-	}
-	return record, true, nil
+	return nil
 }
 
 func (cache *fakeMusicHandlerCache) ExistingRecordKeys(_ context.Context, regions []string, entity string, keys []string) (map[string]map[string]struct{}, error) {
+	cache.mu.Lock()
 	cache.existingRecordKeysCalls = append(cache.existingRecordKeysCalls, fakeMusicExistingRecordKeysCall{
 		regions: append([]string(nil), regions...),
 		entity:  entity,
 		keys:    append([]string(nil), keys...),
 	})
+	cache.mu.Unlock()
 	// Like the store, only regions holding records of entity get an entry.
 	existing := make(map[string]map[string]struct{}, len(regions))
 	for _, region := range regions {
@@ -628,7 +642,9 @@ func (cache *musicOriginalsIndexCache) ListByIndex(ctx context.Context, region s
 	for _, lookup := range lookups {
 		call.lookups = append(call.lookups, append([]any(nil), lookup...))
 	}
+	cache.mu.Lock()
 	cache.indexCalls = append(cache.indexCalls, call)
+	cache.mu.Unlock()
 	if err := cache.indexErrors[entity]; err != nil {
 		return nil, err
 	}
@@ -658,11 +674,13 @@ func (cache *musicOriginalsIndexCache) ListByIndex(ctx context.Context, region s
 }
 
 func (cache *musicVocalBatchCache) GetByIDs(_ context.Context, region string, entity string, ids []string) ([]map[string]any, error) {
+	cache.mu.Lock()
 	cache.getByIDsCalls = append(cache.getByIDsCalls, fakeMusicGetByIDsCall{
 		region: region,
 		entity: entity,
 		ids:    append([]string(nil), ids...),
 	})
+	cache.mu.Unlock()
 
 	region = strings.ToLower(strings.TrimSpace(region))
 	entity = strings.ToLower(strings.TrimSpace(entity))
@@ -1084,11 +1102,13 @@ func TestMusicDetailMusicOriginalsReadError(t *testing.T) {
 }
 
 func (cache *musicVideoBatchCache) GetByIDs(_ context.Context, region string, entity string, ids []string) ([]map[string]any, error) {
+	cache.mu.Lock()
 	cache.getByIDsCalls = append(cache.getByIDsCalls, fakeMusicGetByIDsCall{
 		region: region,
 		entity: entity,
 		ids:    append([]string(nil), ids...),
 	})
+	cache.mu.Unlock()
 
 	region = strings.ToLower(strings.TrimSpace(region))
 	entity = strings.ToLower(strings.TrimSpace(entity))
@@ -1599,10 +1619,12 @@ type batchingMusicHandlerCache struct {
 }
 
 func (cache *batchingMusicHandlerCache) GetByIDs(_ context.Context, region string, entity string, ids []string) ([]map[string]any, error) {
+	cache.mu.Lock()
 	cache.getByIDsCalls = append(cache.getByIDsCalls, entity+":"+strings.Join(ids, ","))
+	cache.mu.Unlock()
 	records := make([]map[string]any, len(ids))
 	for position, id := range ids {
-		records[position] = cache.byID[region][entity][id]
+		records[position] = cache.record(region, entity, id)
 	}
 	return records, nil
 }
@@ -1662,7 +1684,9 @@ func TestMusicListEndpointBatchesRelatedLookups(t *testing.T) {
 			t.Fatalf("expected related records to be batched, got GetByID %+v", call)
 		}
 	}
-	want := []string{"livestages:66", "musicartists:77,78", "releaseconditions:5"}
+	want := []string{"livestages:66", "musicartists:77,78", "musics:1001,1002,1003", "releaseconditions:5"}
+	// The batches run concurrently, so their order is not fixed.
+	slices.Sort(cache.getByIDsCalls)
 	if !reflect.DeepEqual(cache.getByIDsCalls, want) {
 		t.Fatalf("expected one batch per related entity %v, got %v", want, cache.getByIDsCalls)
 	}

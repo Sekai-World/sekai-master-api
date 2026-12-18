@@ -93,6 +93,12 @@ kind (`503 REGION_DATA_NOT_READY` otherwise); other values return
 list projections of every region, read concurrently, and only the page's
 musics and events are read as records.
 
+An unfiltered, unsorted music or event list that hides spoilers pages the
+`musics` or `events` list projection and reads only the page's records. A
+page's related reads (difficulties, tags, vocals, and so on for musics; story
+units and unit profiles for events; rarities, supplies, skills, and characters
+for cards) run concurrently, one batched read per entity.
+
 Music detail `vocals` and the vocals endpoint's `items` add a required, nullable
 `name` to each character object in `characters` and existing `overrideCharas`.
 The original fields and order are retained; absent `overrideCharas` stays absent.
