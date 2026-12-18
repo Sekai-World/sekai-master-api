@@ -41,6 +41,20 @@ var defaultSortableMusicFields = []string{
 	"fillerSec",
 	"dancerCount",
 	"selfDancerPosition",
+	musicMasterLevelSortField,
+	musicAppendLevelSortField,
+}
+
+const (
+	musicMasterLevelSortField = "masterLevel"
+	musicAppendLevelSortField = "appendLevel"
+)
+
+// musicLevelSortDifficulties maps the level sort fields to the
+// musicDifficulty whose playLevel they order by.
+var musicLevelSortDifficulties = map[string]string{
+	musicMasterLevelSortField: "master",
+	musicAppendLevelSortField: "append",
 }
 
 func NewMusicHandler(masterDataSync *usecase.MasterDataSyncUsecase) *MusicHandler {
@@ -204,7 +218,7 @@ func (handler *MusicHandler) AvailableRegionsByID(c *gin.Context) {
 // @Param playLevel query string false "Music difficulty playLevel. Supports 30, >30, >=30, <30, <=30, or 26-30. Aliases: play_level, level"
 // @Param hasAppend query bool false "Filter musics by whether they have append difficulty"
 // @Param regionLimited query bool false "Filter musics by whether they are region-limited (see regionLimited on the items). Returns 503 REGION_DATA_NOT_READY while JP is not successfully synced or holds no musics"
-// @Param sort_by query string false "Sort field"
+// @Param sort_by query string false "Sort field. masterLevel and appendLevel order by the master or append difficulty playLevel; songs without that difficulty go last, and ties go by publishedAt descending, then id ascending" Enums(id,seq,title,pronunciation,lyricist,composer,arranger,assetbundleName,publishedAt,fillerSec,dancerCount,selfDancerPosition,masterLevel,appendLevel)
 // @Param sort_order query string false "Sort order (asc|desc)"
 // @Success 200 {object} shared.MusicListResponse
 // @Failure 400 {object} shared.ErrorResponse
@@ -308,7 +322,16 @@ func (handler *MusicHandler) List(c *gin.Context) {
 			if !shared.ValidateSortField(c, sortOptions.Field, records, defaultSortableMusicFields) {
 				return
 			}
-			shared.SortResponseItems(records, sortOptions.Field, sortOptions.Descending)
+			if difficulty, ok := musicLevelSortDifficulties[sortOptions.Field]; ok {
+				levels, err := handler.loadMusicDifficultyLevels(c.Request.Context(), region, difficulty)
+				if err != nil {
+					response.Error(c, http.StatusInternalServerError, "MUSIC_QUERY_ERROR", "failed to sort musics")
+					return
+				}
+				sortMusicRecordsByLevel(records, levels, sortOptions.Descending)
+			} else {
+				shared.SortResponseItems(records, sortOptions.Field, sortOptions.Descending)
+			}
 		}
 		pagedRecords, pagination := shared.PaginateItems(records, page, pageSize)
 		items, err := handler.buildMusicList(c.Request.Context(), region, syncedRegions, availability, pagedRecords, includeSpoilers)
@@ -637,6 +660,81 @@ func (handler *MusicHandler) loadMusicPlayLevels(ctx context.Context, region str
 	}
 
 	return playLevels, nil
+}
+
+// loadMusicDifficultyLevels returns each music's playLevel for one
+// difficulty, keyed by music ID, from the musicdifficulties list projection.
+func (handler *MusicHandler) loadMusicDifficultyLevels(ctx context.Context, region string, difficulty string) (map[string]float64, error) {
+	projection, err := handler.masterDataSync.LoadProjection(ctx, region, "musicdifficulties")
+	if err != nil {
+		return nil, err
+	}
+
+	levels := map[string]float64{}
+	for row := range projection.Len() {
+		difficultyType, _ := projection.Value("musicDifficulty", row)
+		if shared.NormalizeComparableText(difficultyType) != difficulty {
+			continue
+		}
+		musicIDValue, _ := projection.Value("musicId", row)
+		musicID := shared.NormalizeAnyID(musicIDValue)
+		playLevelValue, _ := projection.Value("playLevel", row)
+		playLevel, ok := musicNumericValue(playLevelValue)
+		if musicID == "" || !ok {
+			continue
+		}
+		levels[musicID] = playLevel
+	}
+
+	return levels, nil
+}
+
+// sortMusicRecordsByLevel orders records by their level in levels, ascending
+// or descending. Musics without a level go last either way; ties go by
+// publishedAt descending, then id ascending.
+func sortMusicRecordsByLevel(records []map[string]any, levels map[string]float64, descending bool) {
+	slices.SortStableFunc(records, func(left map[string]any, right map[string]any) int {
+		leftLevel, leftOK := levels[shared.NormalizeAnyID(left["id"])]
+		rightLevel, rightOK := levels[shared.NormalizeAnyID(right["id"])]
+		if leftOK != rightOK {
+			if leftOK {
+				return -1
+			}
+			return 1
+		}
+		if leftOK && leftLevel != rightLevel {
+			if descending {
+				return cmp.Compare(rightLevel, leftLevel)
+			}
+			return cmp.Compare(leftLevel, rightLevel)
+		}
+		if comparison := compareMusicPublishedAtDescending(left["publishedAt"], right["publishedAt"]); comparison != 0 {
+			return comparison
+		}
+		return compareMusicIDsAscending(left["id"], right["id"])
+	})
+}
+
+// compareMusicPublishedAtDescending puts later publishedAt first and musics
+// without one last.
+func compareMusicPublishedAtDescending(left any, right any) int {
+	if (left == nil) != (right == nil) {
+		if left == nil {
+			return 1
+		}
+		return -1
+	}
+	if left == nil {
+		return 0
+	}
+	return -shared.CompareSortableValues(left, right)
+}
+
+func compareMusicIDsAscending(left any, right any) int {
+	if left == nil || right == nil {
+		return shared.CompareIDValues(left, right)
+	}
+	return shared.CompareSortableValues(left, right)
 }
 
 func (handler *MusicHandler) loadMusicTags(ctx context.Context, region string) (map[string]map[string]struct{}, error) {

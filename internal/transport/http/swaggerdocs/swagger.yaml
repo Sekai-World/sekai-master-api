@@ -6513,7 +6513,24 @@ paths:
         in: query
         name: regionLimited
         type: boolean
-      - description: Sort field
+      - description: Sort field. masterLevel and appendLevel order by the master or
+          append difficulty playLevel; songs without that difficulty go last, and
+          ties go by publishedAt descending, then id ascending
+        enum:
+        - id
+        - seq
+        - title
+        - pronunciation
+        - lyricist
+        - composer
+        - arranger
+        - assetbundleName
+        - publishedAt
+        - fillerSec
+        - dancerCount
+        - selfDancerPosition
+        - masterLevel
+        - appendLevel
         in: query
         name: sort_by
         type: string

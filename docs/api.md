@@ -52,7 +52,7 @@ Swagger UI is available only in `development` and `test`:
 - `GET /api/v1/cards/:region/:id`
 - `GET /api/v1/cards/:region/:id/params`
 - `GET /api/v1/cards/:region/:id/episodes`
-- `GET /api/v1/musics/:region/list?page=1&page_size=20&spoiler=true&regionLimited=true|false`
+- `GET /api/v1/musics/:region/list?page=1&page_size=20&spoiler=true&regionLimited=true|false&sort_by=<field>&sort_order=asc|desc`
 - `GET /api/v1/musics/regions/:id/availability`
 - `GET /api/v1/musics/:region/:id/difficulties`
 - `GET /api/v1/musics/:region/:id/vocals?spoiler=true`
@@ -83,6 +83,14 @@ store read errors retain `MUSIC_QUERY_ERROR`. See the workspace
 [vocal character ID namespaces](../../docs/game-data-knowledge/music.md#vocal-角色-id-命名空间)
 for master-data relationships and the JP 812 example. This adds no public
 `outsideCharacters` endpoint or request-time upstream fetches.
+
+Music list `sort_by` accepts `id`, `seq`, `title`, `pronunciation`, `lyricist`,
+`composer`, `arranger`, `assetbundleName`, `publishedAt`, `fillerSec`,
+`dancerCount`, `selfDancerPosition`, `masterLevel`, and `appendLevel`.
+`masterLevel` and `appendLevel` order by the `playLevel` of the song's `master`
+or `append` difficulty, read from the `musicdifficulties` list projection;
+`sort_order` applies to the level, songs without that difficulty go last in
+both orders, and ties go by `publishedAt` descending, then `id` ascending.
 
 Music region availability: `GET /api/v1/musics/regions/:id/availability` returns
 `regions`, the regions whose current sync status is `success` and whose
