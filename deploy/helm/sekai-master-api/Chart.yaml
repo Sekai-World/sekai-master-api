@@ -2,8 +2,8 @@ apiVersion: v2
 name: sekai-master-api
 description: Split-role Kubernetes deployment for sekai-master-api
 type: application
-version: 0.11.0
-appVersion: "0.11.0"
+version: 0.12.0
+appVersion: "0.12.0"
 kubeVersion: ">=1.24.0-0"
 annotations:
   artifacthub.io/license: MIT
