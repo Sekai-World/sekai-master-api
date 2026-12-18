@@ -2,6 +2,8 @@ package search
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -26,8 +28,9 @@ const (
 	defaultSearchPageSize = 5
 	maxSearchPageSize     = 100
 	// searchReadConcurrency bounds the store reads one search runs at once:
-	// up to five regions' projections for each of three kinds.
-	searchReadConcurrency = 6
+	// the sync status reads and up to five regions' projections for each of
+	// three kinds.
+	searchReadConcurrency = 8
 )
 
 // SearchHandler answers the cross-language search over musics, cards, and
@@ -119,32 +122,32 @@ func (handler *SearchHandler) Search(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	syncedRegions, ok := handler.ensureReady(c, region, kinds)
-	if !ok {
+	data, err := handler.loadSearchData(ctx, region, kinds)
+	if errors.Is(err, errSearchStatus) {
+		response.Error(c, http.StatusInternalServerError, "MASTER_DATA_STATUS_ERROR", "failed to check master data sync status")
 		return
 	}
-	projections, err := handler.loadProjections(ctx, matchRegions(region, syncedRegions), kinds)
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "SEARCH_QUERY_ERROR", "failed to search")
 		return
 	}
+	if slices.Contains(data.ready, false) {
+		response.Error(c, http.StatusServiceUnavailable, "REGION_DATA_NOT_READY", "region data is updating or unavailable, please try again later")
+		return
+	}
 
+	regions := matchRegions(region, data.syncedRegions)
 	results := make([]gin.H, len(kinds))
 	group, groupCtx := errgroup.WithContext(ctx)
 	for position, kind := range kinds {
-		rows := matchingRows(projections[position], kind.nameFields, query)
-		if !includeSpoilers {
-			rows = shared.FilterSpoilerItemsContext(ctx, rows, time.Now().UTC())
+		projections := make([]*masterdata.Projection, len(regions))
+		for regionPosition, matchRegion := range regions {
+			projections[regionPosition] = data.projections[matchRegion][position]
 		}
-		sortNewestFirst(rows, kind.orderField)
-		pagedRows, pagination := shared.PaginateItems(rows, page, pageSize)
 		group.Go(func() error {
-			items, err := handler.buildItems(groupCtx, kind, region, syncedRegions, pagedRows, includeSpoilers)
-			if err != nil {
-				return err
-			}
-			results[position] = gin.H{"items": items, "pagination": pagination}
-			return nil
+			result, err := handler.searchKind(groupCtx, kind, region, data.syncedRegions, projections, query, page, pageSize, includeSpoilers)
+			results[position] = result
+			return err
 		})
 	}
 	if err := group.Wait(); err != nil {
@@ -208,66 +211,106 @@ func parseSearchPage(c *gin.Context) (int, int, bool) {
 	return page, pageSize, true
 }
 
-// ensureReady checks, like each kind's list, that region is ready for every
-// requested kind, and returns the successfully synced regions. It writes the
-// error response and returns false otherwise.
-func (handler *SearchHandler) ensureReady(c *gin.Context, region string, kinds []searchKind) ([]string, bool) {
-	ready := make([]bool, len(kinds))
-	var syncedRegions []string
-	group, ctx := errgroup.WithContext(c.Request.Context())
+// errSearchStatus marks a failed sync status or readiness read.
+var errSearchStatus = errors.New("search: read sync status")
+
+// searchData is what a search reads before matching: whether region is ready
+// for each kind, the successfully synced regions, and each kind's list
+// projection (in the order of kinds) per region.
+type searchData struct {
+	ready         []bool
+	syncedRegions []string
+	projections   map[string][]*masterdata.Projection
+}
+
+// loadSearchData reads, a bounded number at once and in one round, the
+// successfully synced regions, whether region is ready for each kind, and the
+// kinds' list projections of region and of every configured region. A
+// successfully synced region that is not configured is read after.
+func (handler *SearchHandler) loadSearchData(ctx context.Context, region string, kinds []searchKind) (searchData, error) {
+	data := searchData{ready: make([]bool, len(kinds)), projections: map[string][]*masterdata.Projection{}}
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(searchReadConcurrency)
 	group.Go(func() error {
-		var err error
-		syncedRegions, err = handler.masterDataSync.SuccessfulSyncRegions(ctx)
-		return err
+		regions, err := handler.masterDataSync.SuccessfulSyncRegions(groupCtx)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errSearchStatus, err)
+		}
+		data.syncedRegions = regions
+		return nil
 	})
 	for position, kind := range kinds {
 		group.Go(func() error {
-			var err error
-			ready[position], err = shared.RegionReadyForEntity(ctx, handler.masterDataSync, region, kind.name)
-			return err
+			ready, err := shared.RegionReadyForEntity(groupCtx, handler.masterDataSync, region, kind.name)
+			if err != nil {
+				return fmt.Errorf("%w: %w", errSearchStatus, err)
+			}
+			data.ready[position] = ready
+			return nil
 		})
 	}
+	handler.loadProjections(groupCtx, group, data.projections, matchRegions(region, handler.masterDataSync.ConfiguredRegions()), kinds)
 	if err := group.Wait(); err != nil {
-		response.Error(c, http.StatusInternalServerError, "MASTER_DATA_STATUS_ERROR", "failed to check master data sync status")
-		return nil, false
+		return data, err
 	}
-	if slices.Contains(ready, false) {
-		response.Error(c, http.StatusServiceUnavailable, "REGION_DATA_NOT_READY", "region data is updating or unavailable, please try again later")
-		return nil, false
+
+	var missing []string
+	for _, synced := range data.syncedRegions {
+		if _, loaded := data.projections[synced]; !loaded {
+			missing = append(missing, synced)
+		}
 	}
-	return syncedRegions, true
+	if len(missing) == 0 {
+		return data, nil
+	}
+	group, groupCtx = errgroup.WithContext(ctx)
+	group.SetLimit(searchReadConcurrency)
+	handler.loadProjections(groupCtx, group, data.projections, missing, kinds)
+	return data, group.Wait()
 }
 
-// matchRegions returns the regions whose names a search matches: region and
-// every successfully synced region, region first.
-func matchRegions(region string, syncedRegions []string) []string {
+// loadProjections starts reading each kind's list projection of regions on
+// group into projections, indexed by region, then kind.
+func (handler *SearchHandler) loadProjections(ctx context.Context, group *errgroup.Group, projections map[string][]*masterdata.Projection, regions []string, kinds []searchKind) {
+	for _, region := range regions {
+		byKind := make([]*masterdata.Projection, len(kinds))
+		projections[region] = byKind
+		for position, kind := range kinds {
+			group.Go(func() error {
+				projection, err := handler.masterDataSync.LoadProjection(ctx, region, kind.name)
+				byKind[position] = projection
+				return err
+			})
+		}
+	}
+}
+
+// matchRegions returns region and the other regions, region first.
+func matchRegions(region string, others []string) []string {
 	regions := []string{region}
-	for _, synced := range syncedRegions {
-		if synced != region {
-			regions = append(regions, synced)
+	for _, other := range others {
+		if other != region {
+			regions = append(regions, other)
 		}
 	}
 	return regions
 }
 
-// loadProjections reads every kind's list projection of every region, a
-// bounded number at once. The result is indexed by kind, then by region in
-// the order of regions.
-func (handler *SearchHandler) loadProjections(ctx context.Context, regions []string, kinds []searchKind) ([][]*masterdata.Projection, error) {
-	projections := make([][]*masterdata.Projection, len(kinds))
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(searchReadConcurrency)
-	for kindPosition, kind := range kinds {
-		projections[kindPosition] = make([]*masterdata.Projection, len(regions))
-		for regionPosition, region := range regions {
-			group.Go(func() error {
-				projection, err := handler.masterDataSync.LoadProjection(groupCtx, region, kind.name)
-				projections[kindPosition][regionPosition] = projection
-				return err
-			})
-		}
+// searchKind answers one kind: its records in region whose names match query
+// in any of projections (region's own first), without spoilers unless
+// includeSpoilers, newest first, one page of them as list items.
+func (handler *SearchHandler) searchKind(ctx context.Context, kind searchKind, region string, syncedRegions []string, projections []*masterdata.Projection, query string, page, pageSize int, includeSpoilers bool) (gin.H, error) {
+	rows := matchingRows(projections, kind.nameFields, query)
+	if !includeSpoilers {
+		rows = shared.FilterSpoilerItemsContext(ctx, rows, time.Now().UTC())
 	}
-	return projections, group.Wait()
+	sortNewestFirst(rows, kind.orderField)
+	pagedRows, pagination := shared.PaginateItems(rows, page, pageSize)
+	items, err := handler.buildItems(ctx, kind, region, syncedRegions, pagedRows, includeSpoilers)
+	if err != nil {
+		return nil, err
+	}
+	return gin.H{"items": items, "pagination": pagination}, nil
 }
 
 // matchingRows returns the rows of the first projection, region's own, whose
