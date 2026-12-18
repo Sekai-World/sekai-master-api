@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
@@ -311,23 +313,25 @@ func (handler *SearchHandler) searchKind(ctx context.Context, kind searchKind, r
 }
 
 // matchingRows returns the rows of the first projection, region's own, whose
-// record ID has a name field containing query in any of projections.
+// record ID has a name field containing query in any of projections. The
+// projections are matched concurrently.
 func matchingRows(projections []*masterdata.Projection, fields []string, query string) []map[string]any {
+	queryRunes := []rune(query)
+	matchedByProjection := make([][]string, len(projections))
+	var group sync.WaitGroup
+	for position, projection := range projections {
+		group.Go(func() {
+			matchedByProjection[position] = matchingKeys(projection, fields, query, queryRunes)
+		})
+	}
+	group.Wait()
+
 	matched := map[string]struct{}{}
-	for _, projection := range projections {
-		for row, key := range projection.Keys {
-			if _, done := matched[key]; done {
-				continue
-			}
-			for _, field := range fields {
-				if value, ok := projection.Value(field, row); ok && strings.Contains(shared.NormalizeComparableText(value), query) {
-					matched[key] = struct{}{}
-					break
-				}
-			}
+	for _, keys := range matchedByProjection {
+		for _, key := range keys {
+			matched[key] = struct{}{}
 		}
 	}
-
 	own := projections[0]
 	rows := make([]map[string]any, 0, len(matched))
 	for row, key := range own.Keys {
@@ -336,6 +340,66 @@ func matchingRows(projections []*masterdata.Projection, fields []string, query s
 		}
 	}
 	return rows
+}
+
+// matchingKeys returns the keys of projection's rows with a name field
+// containing query, which queryRunes holds as runes.
+func matchingKeys(projection *masterdata.Projection, fields []string, query string, queryRunes []rune) []string {
+	var keys []string
+	for row, key := range projection.Keys {
+		for _, field := range fields {
+			if nameMatches(projection, field, row, query, queryRunes) {
+				keys = append(keys, key)
+				break
+			}
+		}
+	}
+	return keys
+}
+
+// nameMatches reports whether a row's field, normalized with
+// shared.NormalizeComparableText, contains query. String columns are compared
+// in place, without building the normalized text.
+func nameMatches(projection *masterdata.Projection, field string, row int, query string, queryRunes []rune) bool {
+	column := projection.Columns[field]
+	if column != nil && column.Kind == masterdata.ColumnString {
+		return (column.Missing == nil || !column.Missing[row]) && containsLowered(column.Strings[row], queryRunes)
+	}
+	value, ok := projection.Value(field, row)
+	return ok && strings.Contains(shared.NormalizeComparableText(value), query)
+}
+
+// containsLowered reports whether strings.ToLower(value) contains query, a
+// non-empty lowercased and trimmed text given as runes, as
+// strings.Contains(shared.NormalizeComparableText(value), query) does: the
+// trim cannot change the result, since query neither starts nor ends with
+// space. strings.ToLower maps each rune (an invalid byte as utf8.RuneError)
+// with unicode.ToLower, so comparing rune by rune matches it without
+// allocating.
+func containsLowered(value string, query []rune) bool {
+	for start := 0; start < len(value); {
+		if lowerHasPrefix(value[start:], query) {
+			return true
+		}
+		_, width := utf8.DecodeRuneInString(value[start:])
+		start += width
+	}
+	return false
+}
+
+// lowerHasPrefix reports whether strings.ToLower(value) starts with query.
+func lowerHasPrefix(value string, query []rune) bool {
+	for _, want := range query {
+		if value == "" {
+			return false
+		}
+		got, width := utf8.DecodeRuneInString(value)
+		if unicode.ToLower(got) != want {
+			return false
+		}
+		value = value[width:]
+	}
+	return true
 }
 
 // sortNewestFirst orders rows by field descending, rows without it last, and

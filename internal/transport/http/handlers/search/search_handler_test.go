@@ -17,6 +17,7 @@ import (
 	cardhandlers "sekai-master-api/internal/transport/http/handlers/cards"
 	eventhandlers "sekai-master-api/internal/transport/http/handlers/events"
 	musichandlers "sekai-master-api/internal/transport/http/handlers/musics"
+	"sekai-master-api/internal/transport/http/handlers/shared"
 	"sekai-master-api/internal/usecase"
 )
 
@@ -328,5 +329,22 @@ func TestSearchAnswers503WhenTheRegionIsNotReady(t *testing.T) {
 	code, body := getSearch(t, router, searchPath("kr", url.Values{"q": {"miku"}}))
 	if code != http.StatusServiceUnavailable || !strings.Contains(string(body["error"]), "REGION_DATA_NOT_READY") {
 		t.Fatalf("status %d body %v, want 503 REGION_DATA_NOT_READY", code, body)
+	}
+}
+
+func TestContainsLoweredMatchesNormalizedContains(t *testing.T) {
+	values := []string{
+		"", "Tell Your World", "  Happy Synthesizer  ", "ハッピーシンセサイザ", "セカイはまだ始まってすらいない",
+		"ÉCLAIR", "İstanbul", "ΣΊΣΥΦΟΣ", "ǅungla", "a\xffb", "\xff", "MIKU miku Miku", "初音ミク", "ｍｉｋｕ", "ＭＩＫＵ",
+	}
+	queries := []string{"miku", "tell", "your world", "happy synth", "シンセ", "セカイ", "éclair", "i", "istanbul", "σίσυφος", "ǆ", "�", "b", "ｍｉｋｕ", "初音", "zz"}
+	for _, value := range values {
+		for _, rawQuery := range queries {
+			query := shared.NormalizeComparableText(rawQuery)
+			want := strings.Contains(shared.NormalizeComparableText(value), query)
+			if got := containsLowered(value, []rune(query)); got != want {
+				t.Errorf("containsLowered(%q, %q) = %v, want %v", value, query, got, want)
+			}
+		}
 	}
 }
