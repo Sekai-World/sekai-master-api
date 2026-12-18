@@ -45,41 +45,107 @@ type SearchHandler struct {
 
 // searchKind is one kind of result: the entity, the search projection
 // fields its names are matched in, the field it is ordered by, and the list's
-// own item builder, which gets the page's full records.
+// own item builder, which gets the page's full records. With type set to the
+// kind, a search also takes the list's filter and sort parameters, params:
+// parseListQuery reads them with the list's code, and listRecords reads the
+// records the list filters, by ID.
 type searchKind struct {
-	name       string
-	nameFields []string
-	orderField string
-	build      func(ctx context.Context, region string, syncedRegions []string, records []map[string]any, includeSpoilers bool) ([]map[string]any, error)
+	name           string
+	nameFields     []string
+	orderField     string
+	build          func(ctx context.Context, region string, syncedRegions []string, records []map[string]any, includeSpoilers bool) ([]map[string]any, error)
+	params         []string
+	parseListQuery func(c *gin.Context) (kindListQuery, bool)
+	listRecords    func(ctx context.Context, region string, ids []string) ([]map[string]any, error)
+}
+
+// kindListQuery is a kind's list filters and sort, as its list handler parsed
+// them. apply filters and sorts records as the list does, answering c and
+// returning false when it fails; build builds a page of what apply returned.
+type kindListQuery struct {
+	sorted bool
+	apply  func(c *gin.Context, region string, syncedRegions []string, records []map[string]any) ([]map[string]any, bool)
+	build  func(ctx context.Context, region string, syncedRegions []string, records []map[string]any, includeSpoilers bool) ([]map[string]any, error)
 }
 
 func NewSearchHandler(masterDataSync *usecase.MasterDataSyncUsecase, musics *musichandlers.MusicHandler, cards *cardhandlers.CardHandler, events *eventhandlers.EventHandler) *SearchHandler {
-	return &SearchHandler{
-		masterDataSync: masterDataSync,
-		kinds: []searchKind{
-			{
-				name: "musics", nameFields: []string{"title", "pronunciation"}, orderField: "publishedAt",
-				build: musics.BuildListItems,
+	handler := &SearchHandler{masterDataSync: masterDataSync}
+	handler.kinds = []searchKind{
+		{
+			name: "musics", nameFields: []string{"title", "pronunciation"}, orderField: "publishedAt",
+			build:  musics.BuildListItems,
+			params: musichandlers.ListQueryParams,
+			parseListQuery: func(c *gin.Context) (kindListQuery, bool) {
+				query, ok := musichandlers.ParseListQuery(c)
+				if !ok {
+					return kindListQuery{}, false
+				}
+				return kindListQuery{
+					sorted: query.Sorted(),
+					apply: func(c *gin.Context, region string, syncedRegions []string, records []map[string]any) ([]map[string]any, bool) {
+						return musics.ApplyListQuery(c, query, region, syncedRegions, records)
+					},
+					build: func(ctx context.Context, region string, syncedRegions []string, records []map[string]any, includeSpoilers bool) ([]map[string]any, error) {
+						return musics.BuildQueriedListItems(ctx, query, region, syncedRegions, records, includeSpoilers)
+					},
+				}, true
 			},
-			{
-				name: "cards", nameFields: []string{"prefix"}, orderField: "releaseAt",
-				build: func(ctx context.Context, region string, _ []string, records []map[string]any, _ bool) ([]map[string]any, error) {
-					return cards.BuildListItems(ctx, region, records)
-				},
+			listRecords: handler.recordsByID("musics"),
+		},
+		{
+			name: "cards", nameFields: []string{"prefix"}, orderField: "releaseAt",
+			build: func(ctx context.Context, region string, _ []string, records []map[string]any, _ bool) ([]map[string]any, error) {
+				return cards.BuildListItems(ctx, region, records)
 			},
-			{
-				name: "events", nameFields: []string{"name"}, orderField: "startAt",
-				build: func(ctx context.Context, region string, _ []string, records []map[string]any, _ bool) ([]map[string]any, error) {
-					return events.BuildListItems(ctx, region, records)
-				},
+			params: cardhandlers.ListQueryParams,
+			parseListQuery: func(c *gin.Context) (kindListQuery, bool) {
+				query, ok := cardhandlers.ParseListQuery(c, cardhandlers.SearchSupplyTypeParam)
+				if !ok {
+					return kindListQuery{}, false
+				}
+				return kindListQuery{
+					sorted: query.Sorted(),
+					apply: func(c *gin.Context, region string, _ []string, records []map[string]any) ([]map[string]any, bool) {
+						return cards.ApplyListQuery(c, query, region, records)
+					},
+					build: func(ctx context.Context, region string, _ []string, records []map[string]any, _ bool) ([]map[string]any, error) {
+						return cards.BuildListItems(ctx, region, records)
+					},
+				}, true
 			},
+			listRecords: cards.ListRecordsByID,
+		},
+		{
+			name: "events", nameFields: []string{"name"}, orderField: "startAt",
+			build: func(ctx context.Context, region string, _ []string, records []map[string]any, _ bool) ([]map[string]any, error) {
+				return events.BuildListItems(ctx, region, records)
+			},
+			params: eventhandlers.ListQueryParams,
+			parseListQuery: func(c *gin.Context) (kindListQuery, bool) {
+				query, ok := eventhandlers.ParseListQuery(c)
+				if !ok {
+					return kindListQuery{}, false
+				}
+				return kindListQuery{
+					sorted: query.Sorted(),
+					apply: func(c *gin.Context, region string, _ []string, records []map[string]any) ([]map[string]any, bool) {
+						return events.ApplyListQuery(c, query, region, records)
+					},
+					build: func(ctx context.Context, region string, _ []string, records []map[string]any, _ bool) ([]map[string]any, error) {
+						return events.BuildQueriedListItems(ctx, query, region, records)
+					},
+				}, true
+			},
+			listRecords: handler.recordsByID("events"),
 		},
 	}
+	return handler
 }
 
 // Search godoc
 // @Summary Search musics, cards, and events across languages
 // @Description Matches q (case-insensitive substring) against music titles and pronunciations, card prefixes, and event names in every successfully synced region, and returns the region's own records with a matching ID, newest first, as the items of each kind's list.
+// @Description With type, the search also takes that kind's list filters and sort, with the list's names, values, and errors, except name (400; q is the search text) and the card list's type, which is cardType here. They need type (400 otherwise), and another kind's filter is a 400. sort_by orders as the list does; without it the order stays newest first.
 // @Tags search
 // @Produce json
 // @Param region path string true "Region"
@@ -88,6 +154,26 @@ func NewSearchHandler(masterDataSync *usecase.MasterDataSyncUsecase, musics *mus
 // @Param page query int false "Page number of each kind"
 // @Param page_size query int false "Page size of each kind (default 5, max 100)"
 // @Param spoiler query bool false "Include spoiler content"
+// @Param sort_by query string false "With type: the kind's list sort field (see the list). Without it, newest first"
+// @Param sort_order query string false "With type: sort order (asc|desc)"
+// @Param category query string false "type=musics: comma-separated music categories"
+// @Param composer query string false "type=musics: comma-separated composer names"
+// @Param arranger query string false "type=musics: comma-separated arranger names"
+// @Param lyricist query string false "type=musics: comma-separated lyricist names"
+// @Param tag query string false "type=musics: comma-separated music tags"
+// @Param playLevel query string false "type=musics: difficulty playLevel, as on the music list. Aliases: play_level, level"
+// @Param hasAppend query bool false "type=musics: whether the music has an append difficulty"
+// @Param regionLimited query bool false "type=musics: whether the music is region-limited"
+// @Param character query string false "type=cards: comma-separated character IDs"
+// @Param skill query string false "type=cards: comma-separated skill descriptionSpriteName values"
+// @Param cardType query string false "type=cards: the card list's type filter, comma-separated card supply IDs or card supply types"
+// @Param rarity query string false "type=cards: comma-separated card rarity types"
+// @Param supportUnit query string false "type=cards: comma-separated support units"
+// @Param has3dmvCutIn query bool false "type=cards: only cards that have another3dmvCutIns entries"
+// @Param unit query string false "type=cards: comma-separated character units; type=events: comma-separated event units"
+// @Param attr query string false "type=cards: comma-separated card attributes; type=events: comma-separated deck bonus attributes"
+// @Param id query string false "type=events: comma-separated event IDs"
+// @Param event_type query string false "type=events: comma-separated event types"
 // @Success 200 {object} shared.SearchResponse
 // @Failure 400 {object} shared.ErrorResponse
 // @Failure 503 {object} shared.ErrorResponse
@@ -120,6 +206,10 @@ func (handler *SearchHandler) Search(c *gin.Context) {
 	if !ok {
 		return
 	}
+	listQuery, refined, ok := handler.parseListQuery(c, kinds)
+	if !ok {
+		return
+	}
 
 	ctx := c.Request.Context()
 	data, err := handler.loadSearchData(ctx, region, kinds)
@@ -137,6 +227,14 @@ func (handler *SearchHandler) Search(c *gin.Context) {
 	}
 
 	regions := matchRegions(region, data.syncedRegions)
+	if refined {
+		projections := make([]*masterdata.Projection, len(regions))
+		for regionPosition, matchRegion := range regions {
+			projections[regionPosition] = data.projections[matchRegion][0]
+		}
+		handler.searchRefined(c, kinds[0], listQuery, region, data.syncedRegions, projections, query, page, pageSize, includeSpoilers)
+		return
+	}
 	results := make([]gin.H, len(kinds))
 	group, groupCtx := errgroup.WithContext(ctx)
 	for position, kind := range kinds {
@@ -187,6 +285,51 @@ func (handler *SearchHandler) parseSearchKinds(c *gin.Context) ([]searchKind, bo
 	}
 	response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "type must be one of musics, cards, events")
 	return nil, false
+}
+
+// parseListQuery reads the list filter and sort parameters of a search for
+// kinds. They need type, and only those of the requested kind's list apply;
+// name is not taken, since q is the search text. With none of them set, it
+// returns refined false. A parameter counts as set when it has a non-blank
+// value, as the lists read them.
+func (handler *SearchHandler) parseListQuery(c *gin.Context, kinds []searchKind) (kindListQuery, bool, bool) {
+	if queryParamSet(c, "name") {
+		response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", "name is not supported; q is the search text")
+		return kindListQuery{}, false, false
+	}
+	refined := false
+	for _, kind := range handler.kinds {
+		for _, param := range kind.params {
+			if !queryParamSet(c, param) {
+				continue
+			}
+			if len(kinds) != 1 {
+				response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", param+" requires type")
+				return kindListQuery{}, false, false
+			}
+			if !slices.Contains(kinds[0].params, param) {
+				response.Error(c, http.StatusBadRequest, "INVALID_REQUEST", param+" does not apply to type "+kinds[0].name)
+				return kindListQuery{}, false, false
+			}
+			refined = true
+		}
+	}
+	if !refined {
+		return kindListQuery{}, false, true
+	}
+	listQuery, ok := kinds[0].parseListQuery(c)
+	return listQuery, true, ok
+}
+
+// queryParamSet reports whether any of the request's values of param is not
+// blank.
+func queryParamSet(c *gin.Context, param string) bool {
+	for _, value := range c.QueryArray(param) {
+		if strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func parseSearchPage(c *gin.Context) (int, int, bool) {
@@ -313,6 +456,44 @@ func (handler *SearchHandler) searchKind(ctx context.Context, kind searchKind, r
 	return gin.H{"items": items, "pagination": pagination}, nil
 }
 
+// searchRefined answers a search of one kind with its list's filters and
+// sort: the region's records whose names match query in any of projections,
+// read as the list reads them, then filtered and sorted by the list's own
+// code (newest first without sort_by), one page of them as list items.
+func (handler *SearchHandler) searchRefined(c *gin.Context, kind searchKind, listQuery kindListQuery, region string, syncedRegions []string, projections []*masterdata.Projection, query string, page, pageSize int, includeSpoilers bool) {
+	ctx := c.Request.Context()
+	rows := matchingRows(projections, kind.nameFields, query)
+	if !includeSpoilers {
+		rows = shared.FilterSpoilerItemsContext(ctx, rows, time.Now().UTC())
+	}
+	ids := make([]string, len(rows))
+	for position, row := range rows {
+		ids[position] = masterdata.RecordID(row)
+	}
+	records := []map[string]any{}
+	if len(ids) > 0 {
+		var err error
+		if records, err = kind.listRecords(ctx, region, ids); err != nil {
+			response.Error(c, http.StatusInternalServerError, "SEARCH_QUERY_ERROR", "failed to search")
+			return
+		}
+	}
+	records, ok := listQuery.apply(c, region, syncedRegions, records)
+	if !ok {
+		return
+	}
+	if !listQuery.sorted {
+		sortNewestFirst(records, kind.orderField)
+	}
+	pagedRecords, pagination := shared.PaginateItems(records, page, pageSize)
+	items, err := listQuery.build(ctx, region, syncedRegions, pagedRecords, includeSpoilers)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "SEARCH_QUERY_ERROR", "failed to search")
+		return
+	}
+	response.JSON(c, http.StatusOK, gin.H{kind.name: gin.H{"items": items, "pagination": pagination}})
+}
+
 // matchingRows returns the rows of the first projection, region's own, whose
 // record ID has a name field containing query in any of projections. The
 // projections are matched concurrently.
@@ -432,16 +613,28 @@ func (handler *SearchHandler) buildItems(ctx context.Context, kind searchKind, r
 		for position, row := range rows {
 			ids[position] = masterdata.RecordID(row)
 		}
-		fetched, err := handler.masterDataSync.GetByIDs(ctx, region, kind.name, ids)
+		var err error
+		if records, err = handler.recordsByID(kind.name)(ctx, region, ids); err != nil {
+			return nil, err
+		}
+	}
+	return kind.build(ctx, region, syncedRegions, records, includeSpoilers)
+}
+
+// recordsByID returns a reader of entity's full records of a region by ID,
+// in one batch, in the order of the IDs; IDs without a record are left out.
+func (handler *SearchHandler) recordsByID(entity string) func(ctx context.Context, region string, ids []string) ([]map[string]any, error) {
+	return func(ctx context.Context, region string, ids []string) ([]map[string]any, error) {
+		fetched, err := handler.masterDataSync.GetByIDs(ctx, region, entity, ids)
 		if err != nil {
 			return nil, err
 		}
-		records = make([]map[string]any, 0, len(fetched))
+		records := make([]map[string]any, 0, len(fetched))
 		for _, record := range fetched {
 			if record != nil {
 				records = append(records, record)
 			}
 		}
+		return records, nil
 	}
-	return kind.build(ctx, region, syncedRegions, records, includeSpoilers)
 }

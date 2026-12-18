@@ -38,6 +38,7 @@ var reviewedClockReads = map[string]string{
 	"musics/music_handler.go:(*MusicHandler).loadMusicVocalCharacterIDs":               "filterPublishedMusicVocals reports",
 	"shared/published_page.go:PublishedRecordsPage":                                    "spoiler filter reports through shared.FilterSpoilerItemsContext",
 	"search/search_handler.go:(*SearchHandler).searchKind":                             "spoiler filter reports through shared.FilterSpoilerItemsContext",
+	"search/search_handler.go:(*SearchHandler).searchRefined":                          "spoiler filter reports through shared.FilterSpoilerItemsContext",
 	"system/github_webhook_handler.go:(*GitHubWebhookHandler).MasterData":              "webhook POST retry-after; not a public read, never cached",
 	"virtuallives/virtual_live_handler.go:(*VirtualLiveHandler).List":                  "spoiler filter reports through shared.FilterSpoilerItemsContext",
 }

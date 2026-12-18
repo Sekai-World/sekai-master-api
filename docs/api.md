@@ -71,7 +71,7 @@ Swagger UI is available only in `development` and `test`:
 - `GET /api/v1/virtualLives/:region/:id/items`
 - `GET /api/v1/virtualLives/:region/:id/schedules`
 - `GET /api/v1/virtualLives/:region/:id/setlists`
-- `GET /api/v1/search/:region?q=<text>&type=musics|cards|events&page=1&page_size=5&spoiler=true`
+- `GET /api/v1/search/:region?q=<text>&type=musics|cards|events&page=1&page_size=5&spoiler=true` (with `type`, also that kind's list filters and sort)
 
 List endpoints hide spoiler content by default. Pass `spoiler=true` to include records with a future `releaseAt` or `startAt`.
 
@@ -93,6 +93,33 @@ kind (`503 REGION_DATA_NOT_READY` otherwise); other values return
 search projections of every region (the ID, names, order time, and spoiler
 times only), read concurrently, and only the page's records are read in full,
 with one `GetByIDs` per kind.
+
+With `type`, search also takes that kind's list filters and `sort_by` /
+`sort_order`, with the list's names, values, validation, and `400` errors:
+
+- `musics`: `category`, `composer`, `arranger`, `lyricist`, `tag`,
+  `playLevel` (or `play_level`, `level`), `hasAppend`, `regionLimited`, and
+  the sorts, including `masterLevel` and `appendLevel`.
+- `cards`: `unit`, `character`, `skill`, `cardType` (the card list's `type`,
+  renamed because `type` picks the kind), `attr`, `rarity`, `supportUnit`,
+  `has3dmvCutIn`, and the sorts.
+- `events`: `id`, `unit`, `event_type`, `attr`, and the sorts.
+
+`name` is a `400` (`q` is the search text). So is any of these parameters
+without `type`, or one that the requested kind's list does not take. A
+parameter counts as set when it has a non-blank value, as in the lists. The
+answer holds the kind's list items for those filters and that sort, kept to
+the records whose names match `q`, with the same pagination. With `sort_by`,
+they are ordered as the list orders them. Without it, they stay newest first.
+The filtering and sorting run the list handlers' own code
+(`ParseListQuery` / `ApplyListQuery` in each handler package) on the matched
+records only:
+- musics and events: one `GetByIDs` of the matched records.
+- cards: the matched rows of the `cards` list projection, which the card list
+  filters.
+
+Lookups that a filter reads in full, such as music tags or difficulties, are
+read as the list reads them.
 
 An unfiltered, unsorted music or event list that hides spoilers pages the
 `musics` or `events` list projection and reads only the page's records. A

@@ -392,34 +392,16 @@ func (handler *EventHandler) listAllEvents(c *gin.Context, region string, page i
 		response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
 		return
 	}
-	if len(filterOptions.Attrs) > 0 {
-		if records, err = handler.filterEventsByDeckBonusAttr(ctx, region, records, filterOptions.Attrs); err != nil {
-			response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
-			return
-		}
-	}
-	// The unit filter needs every event's story; otherwise only the page's.
-	var unitLookup eventUnitLookup
-	var pageLookup *eventUnitLookup
-	if len(filterOptions.Units) > 0 {
-		if unitLookup, err = handler.loadEventUnitLookup(ctx, region, records); err != nil {
-			response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
-			return
-		}
-		pageLookup = &unitLookup
-	}
-	records = handler.filterEvents(records, filterOptions, unitLookup)
 	if !includeSpoilers {
 		records = shared.FilterSpoilerItemsContext(ctx, records, time.Now().UTC())
 	}
-	if sortOptions.Enabled {
-		if !shared.ValidateSortField(c, sortOptions.Field, records, sortableEventFields) {
-			return
-		}
-		shared.SortResponseItems(records, sortOptions.Field, sortOptions.Descending)
+	query := &ListQuery{filters: filterOptions, sort: sortOptions}
+	records, ok := handler.ApplyListQuery(c, query, region, records)
+	if !ok {
+		return
 	}
 	pagedRecords, pagination := shared.PaginateItems(records, page, pageSize)
-	items, err := handler.buildEventPage(ctx, region, pagedRecords, pageLookup)
+	items, err := handler.BuildQueriedListItems(ctx, query, region, pagedRecords)
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
 		return
@@ -428,6 +410,72 @@ func (handler *EventHandler) listAllEvents(c *gin.Context, region string, page i
 		"items":      items,
 		"pagination": pagination,
 	})
+}
+
+// ListQuery is an event list request's filters and sort, as ParseListQuery
+// reads them.
+type ListQuery struct {
+	filters eventFilterOptions
+	sort    shared.ListSortOptions
+	// unitLookup holds the units the unit filter read, for the events it
+	// kept.
+	unitLookup *eventUnitLookup
+}
+
+// ListQueryParams are the event list's filter and sort query parameters,
+// without name.
+var ListQueryParams = []string{"id", "unit", "event_type", "attr", "sort_by", "sort_order"}
+
+// ParseListQuery reads the event list's filters and sort from c, as the list
+// does, and answers 400 on an invalid value.
+func ParseListQuery(c *gin.Context) (*ListQuery, bool) {
+	sortOptions, ok := shared.ParseListSortOptions(c)
+	if !ok {
+		return nil, false
+	}
+	return &ListQuery{filters: parseEventFilterOptions(c), sort: sortOptions}, true
+}
+
+// Sorted reports whether query sets sort_by.
+func (query *ListQuery) Sorted() bool {
+	return query.sort.Enabled
+}
+
+// ApplyListQuery filters and sorts records, full event records of region
+// without spoilers unless the request includes them, as the event list does
+// for query. It answers c with an error and returns false when it fails.
+func (handler *EventHandler) ApplyListQuery(c *gin.Context, query *ListQuery, region string, records []map[string]any) ([]map[string]any, bool) {
+	ctx := c.Request.Context()
+	var err error
+	if len(query.filters.Attrs) > 0 {
+		if records, err = handler.filterEventsByDeckBonusAttr(ctx, region, records, query.filters.Attrs); err != nil {
+			response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
+			return nil, false
+		}
+	}
+	// The unit filter needs every event's story; otherwise only the page's.
+	var unitLookup eventUnitLookup
+	if len(query.filters.Units) > 0 {
+		if unitLookup, err = handler.loadEventUnitLookup(ctx, region, records); err != nil {
+			response.Error(c, http.StatusInternalServerError, "EVENT_QUERY_ERROR", "failed to list events")
+			return nil, false
+		}
+		query.unitLookup = &unitLookup
+	}
+	records = handler.filterEvents(records, query.filters, unitLookup)
+	if query.sort.Enabled {
+		if !shared.ValidateSortField(c, query.sort.Field, records, sortableEventFields) {
+			return nil, false
+		}
+		shared.SortResponseItems(records, query.sort.Field, query.sort.Descending)
+	}
+	return records, true
+}
+
+// BuildQueriedListItems builds the event list items of records, a page of
+// what ApplyListQuery returned for query, as the event list does.
+func (handler *EventHandler) BuildQueriedListItems(ctx context.Context, query *ListQuery, region string, records []map[string]any) ([]map[string]any, error) {
+	return handler.buildEventPage(ctx, region, records, query.unitLookup)
 }
 
 // filterEventsByDeckBonusAttr keeps the events with a deck bonus for any of
