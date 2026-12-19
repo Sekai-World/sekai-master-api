@@ -1619,6 +1619,30 @@ definitions:
         example: 3.2.1.10
         type: string
     type: object
+  shared.MasterLessonListResponse:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/shared.MasterLessonResponse'
+        type: array
+      pagination:
+        $ref: '#/definitions/shared.PaginationResponse'
+    type: object
+  shared.MasterLessonResponse:
+    properties:
+      cardRarityType:
+        type: string
+      characterRankExp:
+        type: integer
+      masterRank:
+        type: integer
+      power1BonusFixed:
+        type: integer
+      power2BonusFixed:
+        type: integer
+      power3BonusFixed:
+        type: integer
+    type: object
   shared.MissionListResponse:
     properties:
       items:
@@ -6122,6 +6146,52 @@ paths:
       summary: Receive GitHub master-data webhook
       tags:
       - system
+  /masterLessons/{region}/list:
+    get:
+      description: Lists what each master rank of a card rarity adds to a card's three
+        stats (power1 performance, power2 technique, power3 stamina), in rarity then
+        masterRank order. A card's bonus at master rank N is the sum of its rarity's
+        rows from 1 to N. characterRankExp appears only where the region's record
+        has it (JP); costs and rewards are not returned.
+      parameters:
+      - description: Region
+        in: path
+        name: region
+        required: true
+        type: string
+      - description: Page number
+        in: query
+        minimum: 1
+        name: page
+        type: integer
+      - description: Page size
+        in: query
+        maximum: 100
+        minimum: 1
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/shared.MasterLessonListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/shared.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/shared.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/shared.ErrorResponse'
+      summary: List the stat bonus of each master rank by page
+      tags:
+      - masterLessons
   /missions/{region}/{family}/{id}:
     get:
       parameters:

@@ -23,6 +23,12 @@ var entityProjections = map[string][]string{
 		"id", "costBoost", "isEventOnly", "expRate", "rewardRate", "livePointRate",
 		"eventPointRate", "bondsExpRate",
 	},
+	// The stat bonus of each master rank, by card rarity (the costs and
+	// rewards stay in the records).
+	"masterlessons": {
+		"cardRarityType", "masterRank", "power1BonusFixed", "power2BonusFixed",
+		"power3BonusFixed", "characterRankExp",
+	},
 	"cards": {
 		"id", "seq", "characterId", "cardRarityType", "attr", "supportUnit", "skillId",
 		"cardSkillName", "cardSupplyId", "prefix", "assetbundleName", "gachaPhrase",
