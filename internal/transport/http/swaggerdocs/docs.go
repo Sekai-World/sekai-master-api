@@ -4198,6 +4198,68 @@ const docTemplate = `{
                 }
             }
         },
+        "/masterLessons/{region}/list": {
+            "get": {
+                "description": "Lists what each master rank of a card rarity adds to a card's three stats (power1 performance, power2 technique, power3 stamina), in rarity then masterRank order. A card's bonus at master rank N is the sum of its rarity's rows from 1 to N. characterRankExp appears only where the region's record has it (JP); costs and rewards are not returned.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "masterLessons"
+                ],
+                "summary": "List the stat bonus of each master rank by page",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Region",
+                        "name": "region",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "minimum": 1,
+                        "type": "integer",
+                        "description": "Page number",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer",
+                        "description": "Page size",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/shared.MasterLessonListResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/shared.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/shared.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/shared.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/missions/{region}/list": {
             "get": {
                 "produces": [
@@ -9344,6 +9406,43 @@ const docTemplate = `{
                 "dataVersion": {
                     "type": "string",
                     "example": "3.2.1.10"
+                }
+            }
+        },
+        "shared.MasterLessonListResponse": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/shared.MasterLessonResponse"
+                    }
+                },
+                "pagination": {
+                    "$ref": "#/definitions/shared.PaginationResponse"
+                }
+            }
+        },
+        "shared.MasterLessonResponse": {
+            "type": "object",
+            "properties": {
+                "cardRarityType": {
+                    "type": "string"
+                },
+                "characterRankExp": {
+                    "type": "integer"
+                },
+                "masterRank": {
+                    "type": "integer"
+                },
+                "power1BonusFixed": {
+                    "type": "integer"
+                },
+                "power2BonusFixed": {
+                    "type": "integer"
+                },
+                "power3BonusFixed": {
+                    "type": "integer"
                 }
             }
         },

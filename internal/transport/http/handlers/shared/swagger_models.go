@@ -105,6 +105,23 @@ type BoostListResponse struct {
 	Pagination PaginationResponse `json:"pagination"`
 }
 
+// MasterLessonResponse is what one master rank of a card rarity adds to each
+// of a card's three stats. A card's bonus at master rank N is the sum of its
+// rarity's rows from 1 to N.
+type MasterLessonResponse struct {
+	CardRarityType   string `json:"cardRarityType"`
+	MasterRank       int64  `json:"masterRank"`
+	Power1BonusFixed int64  `json:"power1BonusFixed"`
+	Power2BonusFixed int64  `json:"power2BonusFixed"`
+	Power3BonusFixed int64  `json:"power3BonusFixed"`
+	CharacterRankExp *int64 `json:"characterRankExp,omitempty"`
+}
+
+type MasterLessonListResponse struct {
+	Items      []MasterLessonResponse `json:"items"`
+	Pagination PaginationResponse     `json:"pagination"`
+}
+
 type Costume2DResponse struct {
 	ID                    int64   `json:"id"`
 	Character2DID         *int64  `json:"character2dId,omitempty"`

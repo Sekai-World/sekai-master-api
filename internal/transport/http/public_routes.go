@@ -180,6 +180,7 @@ var edgeCacheRoutes = edgeCacheRouteTable([]edgeCacheRouteGroup{
 		/bondsHonors/:region/list
 		/bondsHonors/:region/:id
 		/boosts/:region/list
+		/masterLessons/:region/list
 		/costume2ds/:region/list
 		/costume3ds/:region/list
 		/costume3ds/:region/:id
@@ -288,6 +289,7 @@ func registerPublicRoutes(
 	v1.GET("/bondsHonors/:region/list", lookupHandler.BondsHonorsList)
 	v1.GET("/bondsHonors/:region/:id", lookupHandler.BondsHonorsByID)
 	v1.GET("/boosts/:region/list", lookupHandler.BoostsList)
+	v1.GET("/masterLessons/:region/list", lookupHandler.MasterLessonsList)
 	v1.GET("/costume2ds/:region/list", lookupHandler.Costume2DsList)
 	v1.GET("/costume3ds/:region/list", lookupHandler.Costume3DsList)
 	v1.GET("/costume3ds/:region/:id", lookupHandler.Costume3DsByID)
